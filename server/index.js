@@ -227,7 +227,7 @@ let agentsT = null;
 function pushAgents() { if (agentsT) return; agentsT = setTimeout(() => { agentsT = null; broadcast('agents', agents.list()); broadcast('acp', { status: overallStatus() }); }, 150); }
 agents.on('status', pushAgents);
 agents.on('changed', () => { pushAgents(); broadcast('list', {}); });
-setInterval(() => { for (const c of clients) { try { c.write(': ping\n\n'); } catch (_) {} } }, 25000);
+setInterval(() => { for (const c of clients) { try { c.write('event: ping\ndata: {}\n\n'); } catch (_) {} } }, 20000);
 
 // ---------------- terminals ----------------
 const terms = new Map(); // id -> {id, cwd, title, proc, buf, sockets:Set, exited}
@@ -581,12 +581,14 @@ server.on('upgrade', (req, socket, head) => {
   });
 });
 
-// start the enabled agents in the background so the first session opens quickly
-for (const id of agents.enabledIds()) {
+// Start only the default agent at boot so RAM stays low on phones;
+// other enabled agents start lazily when first opened or used.
+const defAgent = agents.defaultAgent();
+if (agents.usable(defAgent)) {
   try {
-    const c = agents.client(id);
-    c.on('stderr', d => { if (process.env.AGY_WEB_DEBUG) process.stderr.write(`[${id}] ` + d); });
-    c.start().catch(e => console.error(`[agy-web] failed to start ${id}:`, e.message));
+    const c = agents.client(defAgent);
+    c.on('stderr', d => { if (process.env.AGY_WEB_DEBUG) process.stderr.write(`[${defAgent}] ` + d); });
+    c.start().catch(e => console.error(`[agy-web] failed to start ${defAgent}:`, e.message));
   } catch (e) { console.error('[agy-web]', e.message); }
 }
 

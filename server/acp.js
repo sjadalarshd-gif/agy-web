@@ -32,7 +32,7 @@ class AcpClient extends EventEmitter {
       // never inherit an outer agent's language-server wiring
       for (const k of Object.keys(env)) if (k.startsWith('ANTIGRAVITY_')) delete env[k];
       Object.assign(env, this.extraEnv);
-      const p = spawn(this.bin, this.args, { cwd: this.cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+      const p = spawn(this.bin, this.args, { cwd: this.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
       this.proc = p;
       let buf = '';
       p.stdout.setEncoding('utf8');
@@ -83,15 +83,31 @@ class AcpClient extends EventEmitter {
     return this.ready;
   }
 
+  _killProc(p) {
+    if (!p) return;
+    try {
+      if (process.platform !== 'win32' && p.pid) process.kill(-p.pid, 'SIGTERM');
+      else p.kill('SIGTERM');
+    } catch (_) { try { p.kill('SIGTERM'); } catch (_) {} }
+    // Ensure wrapper/child processes (e.g. gemini node child) don't stay orphaned if SIGTERM is ignored
+    const t = setTimeout(() => {
+      try {
+        if (process.platform !== 'win32' && p.pid) process.kill(-p.pid, 'SIGKILL');
+        else p.kill('SIGKILL');
+      } catch (_) {}
+    }, 1500);
+    t.unref();
+  }
+
   stop() {
     this.stopping = true;
-    if (this.proc) try { this.proc.kill(); } catch (_) {}
+    this._killProc(this.proc);
   }
 
   restart() {
     this.stopping = false;
     this.restarts = 0;
-    if (this.proc) { try { this.proc.kill(); } catch (_) {} }
+    if (this.proc) this._killProc(this.proc);
     else this.start().catch(() => {});
   }
 

@@ -1,5 +1,7 @@
-#!/usr/bin/env bash
-# agy-web launcher: agy-web [start|stop|restart|status|open|logs|password] [server flags...]
+#!/bin/sh
+# agy-web launcher: agy-web [start|stop|restart|status|open|app|logs|password|serve] [server flags...]
+# Re-exec under bash if available (works on Termux where /usr/bin/env does not exist, and on standard Linux/macOS).
+if [ -z "$BASH_VERSION" ] && command -v bash >/dev/null 2>&1; then exec bash "$0" "$@"; fi
 DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 DATA="$HOME/.local/share/agy-web"; mkdir -p "$DATA"
 PIDF="$DATA/server.pid"; LOG="$DATA/server.log"

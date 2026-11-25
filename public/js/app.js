@@ -49,13 +49,17 @@ async function loadSession(id) {
 }
 
 // ---------------- live events (SSE) ----------------
-let es;
+let es, lastEventAt = 0, sseWatchdog = 0, hiddenAt = 0;
 function connect() {
   if (es) try { es.close(); } catch (_) {}
+  lastEventAt = Date.now();
   es = new EventSource(apiUrl('/api/events'));
-  es.addEventListener('agents', e => { state.agents = JSON.parse(e.data); renderStatus(); emit('agents'); });
-  es.addEventListener('hello', e => { const d = JSON.parse(e.data); state.connected = true; state.acp = d.acp; renderStatus(); if (state.wasDisconnected) { state.wasDisconnected = false; resync(); } });
+  const touch = () => { lastEventAt = Date.now(); };
+  es.addEventListener('ping', touch);
+  es.addEventListener('agents', e => { touch(); state.agents = JSON.parse(e.data); renderStatus(); emit('agents'); });
+  es.addEventListener('hello', e => { touch(); const d = JSON.parse(e.data); state.connected = true; state.acp = d.acp; renderStatus(); if (state.wasDisconnected) { state.wasDisconnected = false; resync(); } });
   es.addEventListener('update', e => {
+    touch();
     const { id, update } = JSON.parse(e.data);
     const s = state.data.get(id);
     if (s) { R.apply(s, update); emit('session-updated', id, update); }
@@ -73,17 +77,36 @@ function connect() {
       if (k === 'x_turn_start' || k === 'x_turn_end') syncWakeLock();
     }
   });
-  es.addEventListener('list', () => refreshListSoon());
-  es.addEventListener('projects', e => { state.projects = JSON.parse(e.data); renderSidebar(); if (!state.activeId) renderMain(); });
-  es.addEventListener('acp', e => { const d = JSON.parse(e.data); state.acp = d.status; renderStatus(); if (d.status === 'ready') { refreshListSoon(); if (state.activeId && !(state.data.get(state.activeId) || {}).loaded) loadSession(state.activeId); } });
-  es.addEventListener('attention', e => attention(JSON.parse(e.data)));
-  es.addEventListener('terminals', e => { state.terminals = JSON.parse(e.data); emit('terminals'); });
+  es.addEventListener('list', () => { touch(); refreshListSoon(); });
+  es.addEventListener('projects', e => { touch(); state.projects = JSON.parse(e.data); renderSidebar(); if (!state.activeId) renderMain(); });
+  es.addEventListener('acp', e => { touch(); const d = JSON.parse(e.data); state.acp = d.status; renderStatus(); if (d.status === 'ready') { refreshListSoon(); if (state.activeId && !(state.data.get(state.activeId) || {}).loaded) loadSession(state.activeId); } });
+  es.addEventListener('attention', e => { touch(); attention(JSON.parse(e.data)); });
+  es.addEventListener('terminals', e => { touch(); state.terminals = JSON.parse(e.data); emit('terminals'); });
   es.onerror = () => { state.connected = false; state.wasDisconnected = true; renderStatus(); };
+  if (!sseWatchdog) sseWatchdog = setInterval(() => {
+    if (document.visibilityState === 'visible' && Date.now() - lastEventAt > 40000) {
+      state.wasDisconnected = true;
+      connect();
+    }
+  }, 15000);
 }
 async function resync() {
   await refreshList(true);
   if (state.activeId) await loadSession(state.activeId);
 }
+const resumeSync = debounce(() => {
+  if (!state.boot) return;
+  if (!es || es.readyState === 2 || !state.connected || Date.now() - lastEventAt > 15000) {
+    state.wasDisconnected = true;
+    connect();
+  } else resync();
+}, 300);
+window.__agyResume = resumeSync;
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') hiddenAt = Date.now();
+  else if (hiddenAt && Date.now() - hiddenAt > 2000) resumeSync();
+});
+window.addEventListener('online', resumeSync);
 
 // ---------------- notifications ----------------
 let audioCtx;

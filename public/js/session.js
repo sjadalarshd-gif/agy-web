@@ -754,7 +754,8 @@ class SessionView {
   }
 
   async send(text, how) {
-    const s = this.s; if (!s) return;
+    const s = this.s; if (!s || this.sending) return;
+    this.sending = true;
     const blocks = [];
     if (text.trim()) blocks.push({ type: 'text', text });
     const seen = new Set();
@@ -775,7 +776,8 @@ class SessionView {
     try {
       const r = await POST(`/api/sessions/${this.id}/prompt`, { prompt: blocks, steer });
       if (r.queued) toast(t('session.queued', { count: (this.s.queue || []).length || 1 }));
-    } catch (e) { toast(e.message, 'error'); this.ta.value = text; this.autosize(); }
+    } catch (e) { toast(e.message, 'error'); if (!this.ta.value) { this.ta.value = text; this.autosize(); } }
+    finally { this.sending = false; }
   }
 
   insertMention(rel) {
