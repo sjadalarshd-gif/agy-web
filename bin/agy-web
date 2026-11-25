@@ -1,0 +1,27 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# agy-web launcher: agy-web [start|stop|restart|status|open|logs|password] [server flags...]
+DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+DATA="$HOME/.local/share/agy-web"; mkdir -p "$DATA"
+PIDF="$DATA/server.pid"; LOG="$DATA/server.log"
+PORT="${AGY_WEB_PORT:-4097}"
+running() { [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF")" 2>/dev/null; }
+pw() { node -e 'try{console.log(require(process.argv[1]).password)}catch(e){}' "$DATA/config.json"; }
+url() { echo "http://127.0.0.1:$PORT/?key=$(pw)"; }
+cmd="${1:-start}"; [ $# -gt 0 ] && shift
+case "$cmd" in
+  start)
+    if running; then echo "agy-web already running (pid $(cat "$PIDF")) → $(url)"; exit 0; fi
+    command -v termux-wake-lock >/dev/null && termux-wake-lock
+    cd "$HOME" && $(command -v setsid) nohup node "$DIR/server/index.js" --port "$PORT" "$@" >>"$LOG" 2>&1 &
+    echo $! > "$PIDF"
+    for i in $(seq 1 30); do sleep 0.3; curl -s "http://127.0.0.1:$PORT/api/health" -o /dev/null -w '' 2>/dev/null && break; done
+    echo "agy-web started (pid $(cat "$PIDF"))"; echo "open: $(url)" ;;
+  stop) if running; then kill "$(cat "$PIDF")"; rm -f "$PIDF"; echo stopped; else echo "not running"; fi ;;
+  restart) "$0" stop; sleep 1; "$0" start "$@" ;;
+  status) if running; then echo "running (pid $(cat "$PIDF")) → $(url)"; else echo "not running"; fi ;;
+  open) running || "$0" start >/dev/null; termux-open-url "$(url)" 2>/dev/null || xdg-open "$(url)" 2>/dev/null || echo "$(url)" ;;
+  logs) tail -n 100 -f "$LOG" ;;
+  password) pw ;;
+  fg|serve) exec node "$DIR/server/index.js" --port "$PORT" "$@" ;;
+  *) echo "usage: agy-web [start|stop|restart|status|open|logs|password|serve] [--hostname H] [--no-auth]"; exit 1 ;;
+esac

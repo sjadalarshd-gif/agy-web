@@ -1,0 +1,436 @@
+'use strict';
+// Session manager: bridges ACP sessions to agy-web clients.
+const fs = require('fs');
+const path = require('path');
+const { spawn } = require('child_process');
+const { EventEmitter } = require('events');
+const R = require('../public/js/reducer.js');
+
+const HOME = process.env.HOME || '/root';
+const AGY_DIR = process.env.AGY_APP_DATA_DIR || path.join(HOME, '.gemini', 'antigravity-cli');
+
+function readJSON(f, d) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (_) { return d; } }
+function writeJSON(f, v) { fs.mkdirSync(path.dirname(f), { recursive: true }); const t = f + '.tmp'; fs.writeFileSync(t, JSON.stringify(v, null, 1)); fs.renameSync(t, f); }
+function readFileOrNull(p) { try { const st = fs.statSync(p); if (st.size > 4 * 1024 * 1024) return undefined; return fs.readFileSync(p, 'utf8'); } catch (_) { return null; } }
+
+class Sessions extends EventEmitter {
+  constructor(acp, dataDir) {
+    super();
+    this.acp = acp;
+    this.dataDir = dataDir;
+    this.stateFile = path.join(dataDir, 'state.json');
+    this.state = readJSON(this.stateFile, {});
+    this.state.projects = this.state.projects || [];
+    this.state.meta = this.state.meta || {};
+    this.state.settings = this.state.settings || {};
+    this.sessions = new Map();      // id -> reducer state
+    this.loading = new Map();       // id -> Promise
+    this.permWaiters = new Map();   // permId -> respond fn
+    this.snapshots = new Map();     // id -> {baseline:{path:content|null}, tools:{toolId:{path:content|null}}}
+    this.listCache = null;
+    this.shells = new Map();
+    this.permSeq = 0;
+
+    acp.on('notification', (method, params) => {
+      if (method === 'session/update' && params) this._onUpdate(params.sessionId, params.update);
+    });
+    acp.on('request', (method, params, respond) => this._onRequest(method, params, respond));
+    acp.on('exit', () => {
+      for (const s of this.sessions.values()) {
+        s.loaded = false;
+        if (s.running) this.emitUpdate(s.id, { sessionUpdate: 'x_turn_end', stopReason: 'error', error: 'agy process exited' });
+        for (const p of s.permissions) this.emitUpdate(s.id, { sessionUpdate: 'x_permission_remove', id: p.id });
+      }
+      this.permWaiters.clear();
+    });
+  }
+
+  save() { try { writeJSON(this.stateFile, this.state); } catch (e) { console.error('save state', e.message); } }
+
+  // ---------- events ----------
+  emitUpdate(id, update) {
+    const s = this.sessions.get(id);
+    if (s) R.apply(s, update);
+    this.emit('update', id, update);
+  }
+
+  _onUpdate(id, update) {
+    if (!update) return;
+    let s = this.sessions.get(id);
+    if (!s) { s = R.createSession(id, ''); this.sessions.set(id, s); }
+    if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') this._snapshot(id, update);
+    if (update.sessionUpdate === 'session_info_update' && update.title) this._touchList(id, { title: update.title });
+    this.emitUpdate(id, update);
+  }
+
+  // Record file contents before an edit tool runs, so the review panel can diff and revert.
+  _snapshot(id, u) {
+    if (u.kind !== 'edit' && !/write|edit|replace|create|delete|move/i.test(u.name || '')) return;
+    if (u.status === 'completed' || u.status === 'failed') return;
+    const paths = new Set();
+    for (const l of u.locations || []) if (l && l.path) paths.add(l.path);
+    const inp = u.rawInput || u.args || {};
+    for (const k of ['Path', 'path', 'TargetFile', 'file_path', 'AbsolutePath']) if (typeof inp[k] === 'string') paths.add(inp[k]);
+    if (!paths.size) return;
+    let snap = this.snapshots.get(id) || this._loadSnap(id);
+    snap.tools[u.toolCallId] = snap.tools[u.toolCallId] || {};
+    let changed = false;
+    for (const p of paths) {
+      if (!path.isAbsolute(p)) continue;
+      if (!(p in snap.tools[u.toolCallId])) { const c = readFileOrNull(p); if (c === undefined) continue; snap.tools[u.toolCallId][p] = c; changed = true; }
+      if (!(p in snap.baseline)) { snap.baseline[p] = snap.tools[u.toolCallId][p]; changed = true; }
+    }
+    if (changed) { this.snapshots.set(id, snap); this._saveSnap(id); }
+  }
+  _snapFile(id) { return path.join(this.dataDir, 'snapshots', id.replace(/[^a-zA-Z0-9_-]/g, '') + '.json'); }
+  _loadSnap(id) { const s = readJSON(this._snapFile(id), null) || { baseline: {}, tools: {} }; this.snapshots.set(id, s); return s; }
+  _saveSnap(id) { try { writeJSON(this._snapFile(id), this.snapshots.get(id)); } catch (_) {} }
+
+  changes(id) {
+    const snap = this.snapshots.get(id) || this._loadSnap(id);
+    const out = [];
+    for (const [p, before] of Object.entries(snap.baseline)) {
+      const after = readFileOrNull(p);
+      if (before === after) continue;
+      out.push({ path: p, before, after, status: before === null ? 'added' : after === null ? 'deleted' : 'modified' });
+    }
+    return out;
+  }
+
+  revertFile(id, p) {
+    const snap = this.snapshots.get(id) || this._loadSnap(id);
+    if (!(p in snap.baseline)) throw new Error('no snapshot for ' + p);
+    const before = snap.baseline[p];
+    if (before === null) { try { fs.unlinkSync(p); } catch (_) {} }
+    else { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, before); }
+    return true;
+  }
+
+  revertTool(id, toolId) {
+    const snap = this.snapshots.get(id) || this._loadSnap(id);
+    const t = snap.tools[toolId];
+    if (!t) throw new Error('no snapshot for this tool call');
+    for (const [p, before] of Object.entries(t)) {
+      if (before === null) { try { fs.unlinkSync(p); } catch (_) {} }
+      else fs.writeFileSync(p, before);
+    }
+    return Object.keys(t);
+  }
+
+  // ---------- agent → client requests ----------
+  _onRequest(method, params, respond) {
+    if (method === 'session/request_permission') {
+      const sid = params.sessionId;
+      const s = this.sessions.get(sid);
+      const tc = params.toolCall || {};
+      const auto = this.autoApprove(sid);
+      const allowOpt = (params.options || []).find(o => /^allow/.test(o.kind));
+      const meta = this.state.meta[sid] || {};
+      const always = (meta.alwaysAllow || []).includes(tc.name || tc.kind);
+      if ((auto || always) && allowOpt) {
+        respond({ outcome: { outcome: 'selected', optionId: allowOpt.optionId } });
+        return;
+      }
+      const id = 'perm' + (++this.permSeq);
+      this.permWaiters.set(id, { respond, sid, toolCall: tc, options: params.options || [] });
+      if (tc.toolCallId) this._onUpdate(sid, Object.assign({}, tc, { sessionUpdate: 'tool_call_update' }));
+      this.emitUpdate(sid, { sessionUpdate: 'x_permission_add', permission: { id, toolCall: tc, options: params.options || [], time: Date.now() } });
+      this.emit('attention', sid, 'permission', tc.title || tc.name || 'Permission required');
+      void s;
+      return;
+    }
+    respond(undefined, { code: -32601, message: 'Method not supported by agy-web: ' + method });
+  }
+
+  respondPermission(sid, permId, optionId, always) {
+    const w = this.permWaiters.get(permId);
+    if (!w) throw new Error('permission request expired');
+    this.permWaiters.delete(permId);
+    if (optionId) w.respond({ outcome: { outcome: 'selected', optionId } });
+    else w.respond({ outcome: { outcome: 'cancelled' } });
+    if (always) {
+      const key = w.toolCall.name || w.toolCall.kind;
+      const m = this.state.meta[sid] = this.state.meta[sid] || {};
+      m.alwaysAllow = Array.from(new Set([...(m.alwaysAllow || []), key]));
+      this.save();
+    }
+    this.emitUpdate(sid, { sessionUpdate: 'x_permission_remove', id: permId });
+  }
+
+  autoApprove(sid) {
+    const m = this.state.meta[sid];
+    if (m && typeof m.autoApprove === 'boolean') return m.autoApprove;
+    return !!this.state.settings.autoApprove;
+  }
+
+  setAutoApprove(sid, v) {
+    const m = this.state.meta[sid] = this.state.meta[sid] || {};
+    m.autoApprove = !!v; this.save();
+    this.emitUpdate(sid, { sessionUpdate: 'x_meta', meta: { autoApprove: !!v } });
+    if (v) for (const [pid, w] of this.permWaiters) if (w.sid === sid) {
+      const allow = w.options.find(o => /^allow/.test(o.kind));
+      if (allow) this.respondPermission(sid, pid, allow.optionId);
+    }
+  }
+
+  // ---------- listing ----------
+  _touchList(id, patch) {
+    if (!this.listCache) return;
+    const e = this.listCache.find(x => x.id === id);
+    if (e) Object.assign(e, patch, { updatedAt: new Date().toISOString() });
+    this.emit('list');
+  }
+
+  async list(force) {
+    if (this.listCache && !force && Date.now() - this.listCacheAt < 15000) return this.decorate(this.listCache);
+    const all = [];
+    let cursor;
+    for (let i = 0; i < 20; i++) {
+      const r = await this.acp.call('session/list', cursor ? { cursor } : {}, 60000);
+      for (const x of (r && r.sessions) || []) all.push({ id: x.sessionId, cwd: x.cwd, title: x.title || '', updatedAt: x.updatedAt });
+      cursor = r && r.nextCursor;
+      if (!cursor) break;
+    }
+    // include sessions created during this server's life that the agent may not list yet
+    for (const s of this.sessions.values()) if (!all.find(x => x.id === s.id) && s.cwd) all.push({ id: s.id, cwd: s.cwd, title: s.title, updatedAt: new Date(s.updatedAt).toISOString() });
+    this.listCache = all; this.listCacheAt = Date.now();
+    return this.decorate(all);
+  }
+
+  decorate(list) {
+    return list.filter(x => !(this.state.meta[x.id] || {}).deleted).map(x => {
+      const m = this.state.meta[x.id] || {};
+      const s = this.sessions.get(x.id);
+      return Object.assign({}, x, {
+        title: m.title || (s && s.title) || x.title || 'Untitled session',
+        agentTitle: (s && s.title) || x.title,
+        pinned: !!m.pinned, archived: !!m.archived,
+        running: !!(s && s.running), permissions: s ? s.permissions.length : 0,
+        updatedAt: s && s.running ? new Date().toISOString() : x.updatedAt,
+      });
+    }).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+  }
+
+  setMeta(id, patch) {
+    const m = this.state.meta[id] = this.state.meta[id] || {};
+    for (const k of Object.keys(patch)) { if (patch[k] === null) delete m[k]; else m[k] = patch[k]; }
+    this.save();
+    this.emit('list');
+  }
+
+  async remove(id) {
+    const s = this.sessions.get(id);
+    if (s && s.running) await this.cancel(id);
+    if (s && s.loaded) { try { await this.acp.call('session/close', { sessionId: id }, 15000); } catch (_) {} }
+    this.sessions.delete(id);
+    const trash = path.join(this.dataDir, 'trash');
+    fs.mkdirSync(trash, { recursive: true });
+    for (const f of [id + '.db', id + '.db-wal', id + '.db-shm']) {
+      const src = path.join(AGY_DIR, 'conversations', f);
+      try { if (fs.existsSync(src)) fs.renameSync(src, path.join(trash, f)); } catch (e) { try { fs.copyFileSync(src, path.join(trash, f)); fs.unlinkSync(src); } catch (_) {} }
+    }
+    this.setMeta(id, { deleted: true });
+    if (this.listCache) this.listCache = this.listCache.filter(x => x.id !== id);
+    this.emit('list');
+  }
+
+  // ---------- lifecycle ----------
+  _applyInit(s, res) {
+    const meta = {};
+    if (res.models) meta.models = res.models;
+    if (res.modes) meta.modes = res.modes;
+    if (res.configOptions) meta.configOptions = res.configOptions;
+    if (res._meta && res._meta.antigravity && res._meta.antigravity.tier) meta.tier = res._meta.antigravity.tier;
+    meta.autoApprove = this.autoApprove(s.id);
+    this.emitUpdate(s.id, { sessionUpdate: 'x_meta', meta });
+  }
+
+  async create(cwd, opts = {}) {
+    cwd = path.resolve(cwd || HOME);
+    if (!fs.existsSync(cwd)) throw new Error('Directory not found: ' + cwd);
+    const res = await this.acp.call('session/new', { cwd, mcpServers: [] }, 120000);
+    const s = R.createSession(res.sessionId, cwd);
+    s.loaded = true;
+    this.sessions.set(s.id, s);
+    this._applyInit(s, res);
+    this.addProject(cwd);
+    if (opts.model) await this.setModel(s.id, opts.model).catch(() => {});
+    if (opts.mode) await this.setMode(s.id, opts.mode).catch(() => {});
+    if (this.listCache) this.listCache.unshift({ id: s.id, cwd, title: '', updatedAt: new Date().toISOString() });
+    this.emit('list');
+    return s;
+  }
+
+  async ensureLoaded(id, cwdHint) {
+    let s = this.sessions.get(id);
+    if (s && s.loaded) return s;
+    if (this.loading.has(id)) return this.loading.get(id);
+    const p = (async () => {
+      let cwd = cwdHint || (s && s.cwd);
+      if (!cwd) {
+        const l = await this.list();
+        const e = l.find(x => x.id === id);
+        if (!e) throw new Error('Session not found: ' + id);
+        cwd = e.cwd;
+      }
+      if (!s) { s = R.createSession(id, cwd); this.sessions.set(id, s); }
+      s.cwd = cwd;
+      this.emitUpdate(id, { sessionUpdate: 'x_replay_start' });
+      try {
+        const res = await this.acp.call('session/load', { sessionId: id, cwd, mcpServers: [] }, 180000);
+        this._applyInit(s, res || {});
+      } finally {
+        this.emitUpdate(id, { sessionUpdate: 'x_replay_end' });
+      }
+      const m = this.state.meta[id];
+      if (m && m.title) this.emitUpdate(id, { sessionUpdate: 'x_meta', meta: { customTitle: m.title } });
+      return s;
+    })();
+    this.loading.set(id, p);
+    try { return await p; } finally { this.loading.delete(id); }
+  }
+
+  get(id) { return this.sessions.get(id); }
+
+  async prompt(id, blocks, opts = {}) {
+    const s = await this.ensureLoaded(id);
+    if (s.running && !opts.force) {
+      if (opts.steer) {
+        s._steer = { blocks, opts };
+        await this.cancel(id);
+        return { steered: true };
+      }
+      const q = s.queue.concat([{ id: 'q' + Date.now() + Math.random().toString(36).slice(2, 6), blocks, preview: previewOf(blocks) }]);
+      this.emitUpdate(id, { sessionUpdate: 'x_queue', queue: q });
+      return { queued: true };
+    }
+    this._run(s, blocks);
+    return { started: true };
+  }
+
+  async _run(s, blocks) {
+    const id = s.id;
+    const parts = R.contentToParts(blocks.map(b => b.type === 'resource' ? Object.assign({}, b, { resource: { uri: b.resource.uri } }) : b));
+    this.emitUpdate(id, { sessionUpdate: 'x_user_prompt', parts, time: Date.now() });
+    const started = Date.now();
+    this.emitUpdate(id, { sessionUpdate: 'x_turn_start', time: started });
+    this._touchList(id, {});
+    let res, error;
+    try {
+      res = await this.acp.call('session/prompt', { sessionId: id, prompt: blocks });
+    } catch (e) { error = e.message || String(e); }
+    // drop any permissions left behind
+    for (const [pid, w] of this.permWaiters) if (w.sid === id) { this.permWaiters.delete(pid); this.emitUpdate(id, { sessionUpdate: 'x_permission_remove', id: pid }); }
+    this.emitUpdate(id, {
+      sessionUpdate: 'x_turn_end', time: Date.now(), duration: Date.now() - started,
+      stopReason: res ? res.stopReason : 'error', usage: res && res.usage, error,
+    });
+    if (error) this.emitUpdate(id, { sessionUpdate: 'x_error', error });
+    this.emit('attention', id, error ? 'error' : 'done', error || (s.title || 'Session') + ' finished');
+    this._touchList(id, {});
+    // steering / queue
+    if (s._steer) { const st = s._steer; s._steer = null; return this._run(s, st.blocks); }
+    if (s.queue.length && !error) {
+      const [next, ...rest] = s.queue;
+      this.emitUpdate(id, { sessionUpdate: 'x_queue', queue: rest });
+      return this._run(s, next.blocks);
+    }
+  }
+
+  removeQueued(id, qid) {
+    const s = this.sessions.get(id);
+    if (!s) return;
+    this.emitUpdate(id, { sessionUpdate: 'x_queue', queue: s.queue.filter(q => q.id !== qid) });
+  }
+
+  async cancel(id) {
+    this.acp.notify('session/cancel', { sessionId: id });
+    for (const [pid, w] of this.permWaiters) if (w.sid === id) {
+      this.permWaiters.delete(pid);
+      w.respond({ outcome: { outcome: 'cancelled' } });
+      this.emitUpdate(id, { sessionUpdate: 'x_permission_remove', id: pid });
+    }
+  }
+
+  async setMode(id, modeId) {
+    await this.ensureLoaded(id);
+    await this.acp.call('session/set_mode', { sessionId: id, modeId }, 30000);
+    this.emitUpdate(id, { sessionUpdate: 'current_mode_update', currentModeId: modeId });
+  }
+
+  async setModel(id, modelId) {
+    const s = await this.ensureLoaded(id);
+    await this.acp.call('session/set_model', { sessionId: id, modelId }, 30000);
+    if (s.models) this.emitUpdate(id, { sessionUpdate: 'x_meta', meta: { models: Object.assign({}, s.models, { currentModelId: modelId }) } });
+  }
+
+  async setConfig(id, configId, value) {
+    const s = await this.ensureLoaded(id);
+    const r = await this.acp.call('session/set_config_option', { sessionId: id, configId, value }, 30000);
+    if (r && r.configOptions) this.emitUpdate(id, { sessionUpdate: 'config_option_update', configOptions: r.configOptions });
+    // keep models.currentModelId coherent with model + thought_level config
+    const opts = (r && r.configOptions) || s.configOptions || [];
+    const fam = (opts.find(o => o.id === 'model') || {}).currentValue;
+    const lvl = (opts.find(o => o.id === 'thought_level') || {}).currentValue;
+    if (s.models && fam) {
+      const cand = s.models.availableModels.find(m => m.modelId === fam + '-' + lvl) || s.models.availableModels.find(m => m.modelId === fam);
+      if (cand) this.emitUpdate(id, { sessionUpdate: 'x_meta', meta: { models: Object.assign({}, s.models, { currentModelId: cand.modelId }) } });
+    }
+    return r;
+  }
+
+  // ---------- shell mode (! command) ----------
+  shell(id, command) {
+    const s = this.sessions.get(id);
+    const cwd = (s && s.cwd) || HOME;
+    const sid = 'sh' + Date.now().toString(36);
+    this.emitUpdate(id, { sessionUpdate: 'x_shell', id: sid, command });
+    const env = Object.assign({}, process.env, { TERM: 'dumb' });
+    for (const k of Object.keys(env)) if (k.startsWith('ANTIGRAVITY_')) delete env[k];
+    const p = spawn(process.env.SHELL || 'bash', ['-lc', command], { cwd, env });
+    this.shells.set(sid, p);
+    let pend = '', timer = null, total = 0;
+    const flush = () => { timer = null; if (pend) { this.emitUpdate(id, { sessionUpdate: 'x_shell', id: sid, append: pend }); pend = ''; } };
+    const onData = d => {
+      const t = d.toString('utf8'); total += t.length;
+      if (total > 512 * 1024) return;
+      pend += t; if (!timer) timer = setTimeout(flush, 80);
+    };
+    p.stdout.on('data', onData); p.stderr.on('data', onData);
+    p.on('close', code => { clearTimeout(timer); flush(); this.shells.delete(sid); this.emitUpdate(id, { sessionUpdate: 'x_shell', id: sid, done: true, exitCode: code }); });
+    p.on('error', e => { onData(Buffer.from(String(e))); });
+    return sid;
+  }
+
+  killShell(sid) { const p = this.shells.get(sid); if (p) p.kill('SIGTERM'); }
+
+  // ---------- projects ----------
+  addProject(dir) {
+    dir = path.resolve(dir);
+    let p = this.state.projects.find(x => x.path === dir);
+    if (!p) { p = { path: dir, name: path.basename(dir) || dir, addedAt: Date.now() }; this.state.projects.push(p); }
+    p.lastUsed = Date.now();
+    this.save();
+    this.emit('projects');
+    return p;
+  }
+
+  removeProject(dir) {
+    this.state.projects = this.state.projects.filter(x => x.path !== dir);
+    this.save(); this.emit('projects');
+  }
+
+  updateProject(dir, patch) {
+    const p = this.state.projects.find(x => x.path === dir);
+    if (p) Object.assign(p, patch);
+    this.save(); this.emit('projects');
+  }
+}
+
+function previewOf(blocks) {
+  const t = blocks.filter(b => b.type === 'text').map(b => b.text).join(' ');
+  const n = blocks.length - blocks.filter(b => b.type === 'text').length;
+  return (t.length > 140 ? t.slice(0, 140) + '…' : t) + (n ? ` (+${n})` : '');
+}
+
+module.exports = { Sessions, AGY_DIR };

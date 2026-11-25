@@ -1,0 +1,715 @@
+// Session view: header, timeline (messages/parts/tools) and composer.
+import { h, icon, $, GET, POST, PATCH, DEL, q, toast, renderMarkdown, renderDiff, diffStats, fmtNum, fmtDur, relTime, basename, shortPath, copyText, download, escapeHtml, fileToBase64, fileToText, debounce, highlight } from './util.js';
+import { t, getLang } from './i18n.js';
+import { state, emit, on, setPref } from './store.js';
+import { menu, openModelPicker, confirmDialog, promptDialog, lightbox, modal } from './dialogs.js';
+import { run as runCmd } from './keys.js';
+
+let view = null; // current session view instance
+
+export function sessionView(id) {
+  if (view) view.destroy();
+  view = new SessionView(id);
+  return view;
+}
+export function currentView() { return view; }
+
+const TOOL_NAMES = {
+  run_command: ['Shell', 'terminal'], read_file: ['Read', 'file'], view_file: ['Read', 'file'], write_file: ['Write', 'edit'], edit_file: ['Edit', 'edit'],
+  replace_file_content: ['Edit', 'edit'], multi_replace_file_content: ['Edit', 'edit'], list_dir: ['List', 'folder'], grep_search: ['Search', 'search'],
+  find_by_name: ['Find', 'search'], search_web: ['Web search', 'globe'], read_url_content: ['Fetch', 'globe'], invoke_subagent: ['Agent', 'sparkles'],
+  update_steps: ['Tasks', 'list'], schedule: ['Schedule', 'bolt'], ask_question: ['Question', 'message'], send_message: ['Message', 'message'],
+  manage_task: ['Task', 'cpu'], define_subagent: ['Define agent', 'sparkles'], manage_subagents: ['Agents', 'sparkles'], run_workflow: ['Workflow', 'layers'],
+  generate_image: ['Image', 'image'], browser_subagent: ['Browser', 'globe'],
+};
+const KIND_ICON = { execute: 'terminal', edit: 'edit', read: 'file', search: 'search', fetch: 'globe', think: 'brain', delete: 'trash', move: 'file', other: 'tool' };
+
+function toolLabel(p) {
+  const inp = p.rawInput || p.args || {};
+  const [name, ic] = TOOL_NAMES[p.name] || [p.name ? p.name.replace(/_/g, ' ') : (p.kind || 'tool'), KIND_ICON[p.kind] || 'tool'];
+  let arg = inp.CommandLine || inp.Path || inp.AbsolutePath || inp.TargetFile || inp.DirectoryPath || inp.SearchPath || inp.Query || inp.query || inp.Url || inp.url || inp.Pattern || inp.Role || inp.Prompt || inp.Message || p.title || '';
+  if (typeof arg !== 'string') arg = JSON.stringify(arg);
+  if (state.home && arg.startsWith(state.home)) arg = '~' + arg.slice(state.home.length);
+  return { name, ic, arg: arg.split('\n')[0].slice(0, 300) };
+}
+
+function outputText(p) {
+  const ro = p.rawOutput;
+  let txt = '';
+  if (ro && typeof ro === 'object') {
+    if (typeof ro.output === 'string') txt = ro.output;
+    else if (typeof ro.error === 'string') txt = ro.error;
+    else if (Object.keys(ro).length) txt = JSON.stringify(ro, null, 2);
+  } else if (typeof ro === 'string') txt = ro;
+  if (!txt && Array.isArray(p.content)) txt = p.content.filter(c => c.type === 'content' && c.content && c.content.type === 'text').map(c => c.content.text).join('\n');
+  // strip agy run_command header
+  txt = txt.replace(/^Created At:.*\n(Completed At:.*\n)?/m, '').replace(/^Command (exited with code \d+|is running)[^\n]*\n\n?Command output:\n?/m, '').replace(/\r/g, '');
+  txt = txt.replace(/\n*The following is a <SYSTEM_MESSAGE>[\s\S]*$/m, '');
+  return txt;
+}
+
+function diffItems(p) {
+  const items = (p.content || []).filter(c => c.type === 'diff').map(c => ({ path: c.path, before: c.oldText || '', after: c.newText || '' }));
+  if (!items.length) {
+    const inp = p.rawInput || {};
+    if (typeof inp.Target === 'string' && typeof inp.Replacement === 'string') items.push({ path: inp.Path || inp.TargetFile, before: inp.Target, after: inp.Replacement });
+    else if (typeof inp.TargetContent === 'string' && typeof inp.ReplacementContent === 'string') items.push({ path: inp.TargetFile || inp.Path, before: inp.TargetContent, after: inp.ReplacementContent });
+    else if (typeof inp.Content === 'string' && (p.name === 'write_file' || inp.Overwrite !== undefined)) items.push({ path: inp.Path || inp.TargetFile, before: '', after: inp.Content });
+    else if (Array.isArray(inp.ReplacementChunks)) for (const c of inp.ReplacementChunks) items.push({ path: inp.TargetFile, before: c.TargetContent || '', after: c.ReplacementContent || '' });
+  }
+  return items;
+}
+
+function statusIcon(st) {
+  const box = h('span.tool-status.' + (st || 'pending'));
+  if (st === 'completed') box.appendChild(icon('check', 14));
+  else if (st === 'failed') box.appendChild(icon('x', 14));
+  else if (st === 'cancelled') box.appendChild(icon('stop', 12));
+  else box.appendChild(icon('refresh', 13, 'spin'));
+  return box;
+}
+
+export function sessionToMarkdown(s) {
+  const out = [`# ${s.customTitle || s.title || 'Session'}`, '', `- Session: \`${s.id}\``, `- Directory: \`${s.cwd}\``, `- Exported: ${new Date().toISOString()}`, ''];
+  for (const m of s.messages) {
+    if (m.role === 'user') { out.push('## User', ''); for (const p of m.parts) out.push(p.type === 'text' ? p.text : p.type === 'image' ? '![image]' : `[file: ${p.name}]`); out.push(''); }
+    else if (m.role === 'assistant') {
+      out.push('## Assistant', '');
+      for (const p of m.parts) {
+        if (p.type === 'text') out.push(p.text, '');
+        else if (p.type === 'thinking') out.push('<details><summary>Thinking</summary>', '', p.text, '', '</details>', '');
+        else if (p.type === 'tool') { const l = toolLabel(p); out.push(`**${l.name}** \`${l.arg}\` — ${p.status}`, ''); const o = outputText(p); if (o) out.push('```', o.slice(0, 4000), '```', ''); }
+      }
+    } else if (m.role === 'shell') out.push('## Shell', '', '```', '$ ' + m.command, m.output, '```', '');
+    else if (m.role === 'error') out.push('> **Error:** ' + m.parts.map(p => p.text).join(''), '');
+  }
+  return out.join('\n');
+}
+
+class SessionView {
+  constructor(id) {
+    this.id = id;
+    this.el = h('div.grow', { style: { display: 'flex', flexDirection: 'column', minHeight: 0 } });
+    this.msgEls = new Map();
+    this.overrides = new Map(); // part key -> bool expanded
+    this.stick = true;
+    this.attachments = [];
+    this.mentions = new Set();
+    this.popup = null;
+    this.lastEsc = 0;
+    this.unsubs = [];
+    this.build();
+    this.unsubs.push(on('session-updated', (sid, u) => { if (sid === this.id) this.onUpdate(u); }));
+    this.unsubs.push(on('rerender', () => this.renderAll(true)));
+    this.unsubs.push(on('list-updated', () => this.renderHeader()));
+  }
+  get s() { return state.data.get(this.id); }
+  destroy() { this.unsubs.forEach(f => f()); clearInterval(this.timer); this.el.remove(); }
+
+  build() {
+    this.header = h('div.hdr');
+    this.timeline = h('div.timeline');
+    this.inner = h('div.timeline-inner');
+    this.timeline.appendChild(this.inner);
+    this.jumpBtn = h('button.btn.sm.jump.hidden', { on: { click: () => { this.stick = true; this.scrollBottom(true); } } }, icon('arrowDown', 14), t('session.jumpLatest'));
+    this.timeline.addEventListener('scroll', () => {
+      const atBottom = this.timeline.scrollHeight - this.timeline.scrollTop - this.timeline.clientHeight < 80;
+      this.stick = atBottom;
+      this.jumpBtn.classList.toggle('hidden', atBottom);
+    }, { passive: true });
+    this.timeline.addEventListener('click', e => this.onTimelineClick(e));
+    this.composerWrap = h('div.composer-wrap');
+    this.el.append(this.header, h('div.timeline-wrap', this.timeline, this.jumpBtn), this.composerWrap);
+    this.buildComposer();
+    this.renderAll(true);
+    this.timer = setInterval(() => { if (this.s && this.s.running) this.renderWorking(); }, 1000);
+  }
+
+  // ---------------- header ----------------
+  renderHeader() {
+    const s = this.s; const hd = this.header; hd.innerHTML = '';
+    const meta = state.sessions.find(x => x.id === this.id) || {};
+    const title = (meta.title && meta.title !== 'Untitled session' ? meta.title : '') || (s && (s.customTitle || s.title)) || t('session.untitled');
+    hd.appendChild(h('button.icon-btn', { title: 'Sidebar', on: { click: () => emit('toggle-sidebar') } }, icon(state.isTouch || innerWidth <= 900 ? 'menu' : 'sidebar', 18)));
+    const tEl = h('span.t.ellipsis', { title: t('session.rename'), on: { click: () => this.rename() } }, title);
+    const model = s && s.models && s.models.availableModels.find(m => m.modelId === s.models.currentModelId);
+    hd.appendChild(h('div.hdr-title', tEl, h('div.sub', h('span.ellipsis.mono', shortPath(s ? s.cwd : meta.cwd || '', state.home)), model ? h('span.ellipsis.hide-mobile', '· ' + model.name) : null)));
+    if (s && s.running) hd.appendChild(h('span.dot.run', { title: t('session.working') }));
+    const p = state.panel;
+    const pbtn = (tab, ic, label) => h('button.icon-btn' + (p.open && p.tab === tab ? '.active' : ''), { title: label, on: { click: () => emit('panel', tab) } }, icon(ic, 17));
+    hd.append(pbtn('review', 'diff', t('panel.review')), pbtn('files', 'folder', t('panel.files')), pbtn('terminal', 'terminal', t('panel.terminal')), h('span.sep.hide-mobile'));
+    hd.appendChild(h('button.icon-btn', { title: 'More', on: { click: e => this.moreMenu(e.currentTarget) } }, icon('more', 18)));
+  }
+
+  moreMenu(anchor) {
+    const s = this.s; const meta = state.sessions.find(x => x.id === this.id) || {};
+    menu(anchor, [
+      { icon: 'edit', label: t('session.rename'), run: () => this.rename() },
+      { icon: 'pin', label: meta.pinned ? t('session.unpin') : t('session.pin'), run: () => PATCH('/api/sessions/' + this.id, { pinned: !meta.pinned }) },
+      { icon: 'shield', label: t('prompt.autoAccept') + (s && s.autoApprove ? ' ✓' : ''), run: () => this.toggleAuto() },
+      { icon: 'layers', label: t('session.compact'), run: () => this.send('/compact') },
+      '-',
+      { icon: 'download', label: t('session.exportMd'), run: () => download(`${(s.customTitle || s.title || 'session').replace(/[^\w\u0600-\u06FF-]+/g, '_')}.md`, sessionToMarkdown(s), 'text/markdown') },
+      { icon: 'download', label: t('session.exportJson'), run: () => download(`session-${this.id}.json`, JSON.stringify(s, null, 2), 'application/json') },
+      { icon: 'copy', label: t('session.copyTranscript'), run: () => copyText(sessionToMarkdown(s)).then(() => toast(t('common.copied'), 'success')) },
+      { icon: 'hash', label: t('session.copyId'), run: () => copyText(this.id).then(() => toast(t('common.copied'), 'success')) },
+      { icon: 'terminal', label: 'Copy `agy -r` command', run: () => copyText(`cd ${s.cwd} && agy -r ${this.id}`).then(() => toast(t('common.copied'), 'success')) },
+      '-',
+      { icon: 'archive', label: meta.archived ? t('session.unarchive') : t('session.archive'), run: () => PATCH('/api/sessions/' + this.id, { archived: !meta.archived }) },
+      { icon: 'trash', label: t('session.delete'), danger: true, run: () => emit('delete-session', this.id) },
+    ]);
+  }
+
+  async rename() {
+    const s = this.s; const meta = state.sessions.find(x => x.id === this.id) || {};
+    const v = await promptDialog(t('session.rename'), meta.title || (s && s.title) || '');
+    if (v !== null) { await PATCH('/api/sessions/' + this.id, { title: v.trim() || null }); emit('refresh-list'); }
+  }
+
+  async toggleAuto() {
+    const s = this.s; if (!s) return;
+    const v = !s.autoApprove;
+    await POST(`/api/sessions/${this.id}/auto-approve`, { enabled: v });
+    toast(v ? t('prompt.autoAcceptOn') : t('prompt.autoAcceptOff'), v ? 'success' : 'info');
+  }
+
+  // ---------------- timeline ----------------
+  renderAll(full) {
+    this.renderHeader();
+    const s = this.s;
+    if (!s) {
+      this.inner.innerHTML = '';
+      this.inner.appendChild(h('div.empty-state', h('div.working', h('div.bars', h('span'), h('span'), h('span')), t('session.loading'))));
+      return;
+    }
+    if (full) { this.inner.innerHTML = ''; this.msgEls.clear(); }
+    this.renderMessages(full);
+    this.renderComposerState();
+    if (this.stick) this.scrollBottom(full);
+  }
+
+  onUpdate(u) {
+    if (this.raf) return;
+    this.raf = requestAnimationFrame(() => {
+      this.raf = null;
+      const k = u && u.sessionUpdate;
+      if (k === 'x_replay_end' || k === 'x_replay_start') return this.renderAll(true);
+      this.renderMessages(false);
+      if (!k || /x_meta|x_turn|x_permission|x_queue|config_option|current_mode|usage|available_commands|session_info|tool_call|x_user_prompt/.test(k)) { this.renderComposerState(); this.renderHeader(); }
+      if (this.stick) this.scrollBottom(false);
+    });
+  }
+
+  scrollBottom(instant) { requestAnimationFrame(() => { this.timeline.scrollTop = this.timeline.scrollHeight; }); }
+
+  sig(m) {
+    let x = m.role + (m.parts ? m.parts.length : 0) + (m.output ? m.output.length : 0) + (m.running ? 'r' : '') + (m.stopReason || '');
+    if (m.parts) for (const p of m.parts) x += '|' + p.type + (p.text ? p.text.length : 0) + (p.status || '') + (p.rawOutput ? 'o' + JSON.stringify(p.rawOutput).length : '') + (p.content ? 'c' + p.content.length : '') + (p.title || '') + (p.closed ? 'x' : '');
+    return x;
+  }
+
+  renderMessages(full) {
+    const s = this.s; if (!s) return;
+    const msgs = s.messages;
+    if (s.replaying && !msgs.length) { this.inner.innerHTML = ''; this.inner.appendChild(h('div.empty-state', h('div.working', h('div.bars', h('span'), h('span'), h('span')), t('session.loading')))); return; }
+    const empty = this.inner.querySelector('.empty-state'); if (empty) empty.remove();
+    const ids = new Set(msgs.map(m => m.id));
+    for (const [id, rec] of this.msgEls) if (!ids.has(id)) { rec.el.remove(); this.msgEls.delete(id); }
+    const start = full ? 0 : Math.max(0, msgs.length - 4);
+    const permIds = new Set(s.permissions.map(p => p.toolCall && p.toolCall.toolCallId));
+    for (let i = 0; i < msgs.length; i++) {
+      const m = msgs[i];
+      let rec = this.msgEls.get(m.id);
+      if (rec && i < start) continue;
+      const sg = this.sig(m) + (permIds.size ? [...permIds].join() : '') + (i === msgs.length - 1 && s.running ? 'L' : '');
+      if (rec && rec.sig === sg) continue;
+      const el = this.renderMessage(m, i === msgs.length - 1, permIds);
+      if (rec) rec.el.replaceWith(el);
+      else {
+        const next = msgs.slice(i + 1).map(x => this.msgEls.get(x.id)).find(Boolean);
+        if (next) this.inner.insertBefore(el, next.el); else this.inner.insertBefore(el, this.workingEl && this.workingEl.parentNode === this.inner ? this.workingEl : null);
+      }
+      this.msgEls.set(m.id, { el, sig: sg });
+    }
+    if (!msgs.length && !s.running) this.inner.appendChild(h('div.empty-state', h('div.logo-mark.big-logo', 'A'), h('div', t('session.empty')), h('div.faint.mono', { style: { fontSize: '12px' } }, shortPath(s.cwd, state.home))));
+    this.renderWorking();
+  }
+
+  renderWorking() {
+    const s = this.s;
+    if (!this.workingEl) this.workingEl = h('div.working');
+    if (s && s.running) {
+      const el = this.workingEl; el.innerHTML = '';
+      const secs = s.turnStartedAt ? Math.round((Date.now() - s.turnStartedAt) / 1000) : 0;
+      el.append(h('div.bars', h('span'), h('span'), h('span')), h('span', s.permissions.length ? t('perm.title') : t('session.working')), h('span.faint.mono', secs + 's'));
+      if (el.parentNode !== this.inner) this.inner.appendChild(el);
+      else if (el !== this.inner.lastChild) this.inner.appendChild(el);
+    } else if (this.workingEl.parentNode) this.workingEl.remove();
+  }
+
+  renderMessage(m, isLast, permIds) {
+    const s = this.s;
+    if (m.role === 'user') {
+      const text = m.parts.filter(p => p.type === 'text').map(p => p.text).join('\n');
+      const bubble = h('div.bubble');
+      bubble.innerHTML = escapeHtml(text).replace(/(^|\s)@([^\s]+)/g, '$1<span class="mention">@$2</span>');
+      const atts = m.parts.filter(p => p.type !== 'text');
+      return h('div.msg.msg-user', { 'data-mid': m.id },
+        atts.length ? h('div.att-row', atts.map(p => p.type === 'image' ? h('img.att-img', { src: p.data ? `data:${p.mimeType};base64,${p.data}` : p.uri, on: { click: e => lightbox(e.target.src) } }) : h('span.att-file', icon('file', 13), basename(p.name || p.uri)))) : null,
+        text ? bubble : null,
+        h('div.msg-actions', h('span', relTime(m.time, getLang())),
+          h('button.icon-btn.sm', { title: t('msg.copy'), on: { click: () => copyText(text).then(() => toast(t('common.copied'), 'success')) } }, icon('copy', 13)),
+          h('button.icon-btn.sm', { title: t('msg.edit'), on: { click: () => { this.ta.value = text; this.autosize(); this.ta.focus(); this.onInput(); } } }, icon('edit', 13))));
+    }
+    if (m.role === 'shell') {
+      const el = h('div.msg.msg-shell', { 'data-mid': m.id });
+      const tool = h('div.tool' + (m.exitCode ? '.failed' : ''),
+        h('div.tool-head', statusIcon(m.running ? 'in_progress' : m.exitCode ? 'failed' : 'completed'), h('span.tname', '!'), h('span.targ', m.command),
+          m.running ? h('button.btn.sm', { on: { click: e => { e.stopPropagation(); POST(`/api/shell/${m.id}/kill`); } } }, t('prompt.stop')) : h('span.stat', m.exitCode ? 'exit ' + m.exitCode : ''),
+          h('button.icon-btn.sm', { title: 'Send output to agent', on: { click: e => { e.stopPropagation(); this.ta.value = `Output of \`${m.command}\`:\n\n\`\`\`\n${m.output.slice(-8000)}\n\`\`\`\n`; this.autosize(); this.ta.focus(); } } }, icon('send', 13))),
+        h('div.tool-body', h('pre.out', m.output || (m.running ? '…' : ''))));
+      el.appendChild(tool);
+      return el;
+    }
+    if (m.role === 'error') return h('div.msg', { 'data-mid': m.id }, h('div.msg-error', icon('alert', 14), ' ', m.parts.map(p => p.text).join('')));
+
+    // assistant
+    const el = h('div.msg.msg-assistant', { 'data-mid': m.id });
+    const mode = state.prefs.timeline;
+    let group = null;
+    const flushGroup = () => { if (group) { el.appendChild(group.el); group = null; } };
+    m.parts.forEach((p, idx) => {
+      const key = m.id + ':' + idx;
+      if (p.type === 'text') {
+        flushGroup();
+        if (!p.text.trim()) return;
+        const md = h('div.md' + (isLast && s.running && !p.closed && idx === m.parts.length - 1 ? '.cursor-blink' : ''));
+        md.innerHTML = renderMarkdown(p.text);
+        el.appendChild(md);
+      } else if (p.type === 'thinking') {
+        if (mode === 'messages' || mode === 'quiet' || !p.text.trim()) return;
+        const exp = this.overrides.has(key) ? this.overrides.get(key) : (mode === 'everything' || (isLast && s.running && !p.closed && idx === m.parts.length - 1));
+        const md = h('div.md'); md.innerHTML = renderMarkdown(p.text);
+        const th = h('div.thinking' + (exp ? '' : '.collapsed'),
+          h('div.thinking-head', { on: { click: () => { this.overrides.set(key, th.classList.contains('collapsed')); th.classList.toggle('collapsed'); } } }, icon('brain', 14), t('prompt.thinking'), h('span.faint', '· ' + p.text.length + ' chars'), icon('chevronDown', 13)), md);
+        if (group) group.body.appendChild(th); else el.appendChild(th);
+      } else if (p.type === 'tool') {
+        if (mode === 'messages') return;
+        const isEdit = p.kind === 'edit' || /write|edit|replace/.test(p.name || '');
+        if (mode === 'quiet' && !isEdit && !permIds.has(p.id)) return;
+        const card = this.renderTool(p, key, permIds.has(p.id));
+        if ((mode === 'compact' || mode === 'quiet') && !permIds.has(p.id)) {
+          if (!group) {
+            const body = h('div.group-body');
+            const gkey = key + ':g';
+            const exp = this.overrides.get(gkey) || false;
+            const head = h('div.tool-head');
+            const gel = h('div.tool-group' + (exp ? '' : '.collapsed'), head, body);
+            head.addEventListener('click', () => { this.overrides.set(gkey, gel.classList.contains('collapsed')); gel.classList.toggle('collapsed'); });
+            group = { el: gel, body, head, count: 0, running: false };
+          }
+          group.count++; if (p.status === 'in_progress' || p.status === 'pending') group.running = true;
+          group.body.appendChild(card);
+          group.head.innerHTML = '';
+          group.head.append(statusIcon(group.running ? 'in_progress' : 'completed'), h('span.tname', `${group.count} ${group.count === 1 ? 'step' : 'steps'}`), h('span.targ', toolLabel(p).name + ' ' + toolLabel(p).arg), icon('chevronDown', 13, 'chev'));
+        } else { flushGroup(); el.appendChild(card); }
+      } else if (p.type === 'image') {
+        flushGroup();
+        el.appendChild(h('img.att-img', { src: p.data ? `data:${p.mimeType};base64,${p.data}` : p.uri, on: { click: e => lightbox(e.target.src) } }));
+      }
+    });
+    flushGroup();
+    if (m.stopReason || m.usage) {
+      const text = m.parts.filter(p => p.type === 'text').map(p => p.text).join('\n\n');
+      el.appendChild(h('div.msg-meta.msg-actions',
+        m.duration ? h('span', fmtDur(m.duration)) : null,
+        m.usage ? h('span', { title: JSON.stringify(m.usage) }, `${fmtNum(m.usage.inputTokens)} in · ${fmtNum(m.usage.outputTokens)} out`) : null,
+        m.stopReason && m.stopReason !== 'end_turn' ? h('span', m.stopReason) : null,
+        text ? h('button.icon-btn.sm', { title: t('msg.copy'), on: { click: () => copyText(text).then(() => toast(t('common.copied'), 'success')) } }, icon('copy', 13)) : null));
+    }
+    return el;
+  }
+
+  renderTool(p, key, awaiting) {
+    const mode = state.prefs.timeline;
+    const l = toolLabel(p);
+    const isEdit = p.kind === 'edit' || /write|edit|replace/.test(p.name || '');
+    const isExec = p.kind === 'execute' || p.name === 'run_command';
+    let defExp = mode === 'everything' || ((mode === 'detailed') && (isEdit || isExec)) || awaiting;
+    if (p.name === 'update_steps') defExp = true;
+    const exp = this.overrides.has(p.id) ? this.overrides.get(p.id) : defExp;
+    const head = h('div.tool-head', statusIcon(p.status), icon(l.ic, 14), h('span.tname', l.name), h('span.targ', { title: l.arg }, l.arg));
+    const body = h('div.tool-body');
+    const card = h('div.tool' + (exp ? '' : '.collapsed') + (p.status === 'failed' ? '.failed' : '') + (awaiting ? '.awaiting' : ''), { 'data-tool': p.id }, head, body);
+    let built = false;
+    const build = () => {
+      if (built) return; built = true;
+      const inp = p.rawInput || {};
+      if (p.name === 'update_steps' && Array.isArray(inp.steps)) {
+        body.style.background = 'transparent';
+        body.appendChild(stepsList(inp.steps));
+        return;
+      }
+      if (isEdit) {
+        const items = diffItems(p);
+        for (const it of items) body.appendChild(renderDiff(it.before, it.after, it.path));
+        if (!items.length) body.appendChild(h('pre.out', JSON.stringify(inp, null, 2)));
+        const out = outputText(p); if (out && p.status === 'failed') body.appendChild(h('pre.out', out));
+        return;
+      }
+      if (isExec) {
+        const out = outputText(p);
+        body.appendChild(h('pre.out', h('span', { style: { color: 'var(--accent)' } }, '$ ' + (inp.CommandLine || '')), '\n', out || (p.status === 'completed' ? '' : '…')));
+        return;
+      }
+      if (p.name === 'invoke_subagent' || p.name === 'send_message') {
+        body.appendChild(h('div.tool-section-label', 'Prompt'));
+        body.appendChild(h('pre.out', inp.Prompt || inp.Message || JSON.stringify(inp, null, 2)));
+        const out = outputText(p); if (out) { body.appendChild(h('div.tool-section-label', 'Result')); body.appendChild(h('pre.out', out.slice(0, 20000))); }
+        return;
+      }
+      const out = outputText(p);
+      const inStr = Object.keys(inp).length ? JSON.stringify(inp, null, 2) : '';
+      if (inStr) { body.appendChild(h('div.tool-section-label', 'Input')); const pre = h('pre.out'); pre.innerHTML = highlight(inStr, 'json'); body.appendChild(pre); }
+      if (out) { body.appendChild(h('div.tool-section-label', 'Output')); body.appendChild(h('pre.out', out.length > 30000 ? out.slice(0, 30000) + '\n… (truncated)' : out)); }
+    };
+    if (isEdit) {
+      const items = diffItems(p);
+      let add = 0, del = 0; for (const it of items) { const st = diffStats(it.before, it.after); add += st.add; del += st.del; }
+      if (items.length) head.appendChild(h('span.stat', h('span.a', '+' + add), ' ', h('span.d', '-' + del)));
+      const path = items[0] && items[0].path || (p.locations && p.locations[0] && p.locations[0].path);
+      if (p.status === 'completed' && path) card.appendChild(h('div.tool-foot' + (exp ? '' : '.hidden'),
+        h('button.btn.sm', { on: { click: () => emit('open-file', path) } }, icon('file', 13), t('common.open')),
+        h('button.btn.sm', { on: { click: async () => { if (await confirmDialog(t('review.revertConfirm'))) { try { await POST(`/api/sessions/${this.id}/revert`, { toolCallId: p.id }); toast('Reverted', 'success'); emit('changes-dirty'); } catch (e) { toast(e.message, 'error'); } } } } }, icon('undo', 13), t('review.revert'))));
+    } else if (p.endedAt && p.startedAt && p.endedAt - p.startedAt > 1500) head.appendChild(h('span.stat.faint', fmtDur(p.endedAt - p.startedAt)));
+    head.appendChild(icon('chevronDown', 13, 'chev'));
+    head.addEventListener('click', () => {
+      const nowExp = card.classList.contains('collapsed');
+      this.overrides.set(p.id, nowExp); card.classList.toggle('collapsed');
+      const f = card.querySelector('.tool-foot'); if (f) f.classList.toggle('hidden', !nowExp);
+      if (nowExp) build();
+    });
+    if (exp) build();
+    return card;
+  }
+
+  onTimelineClick(e) {
+    const cp = e.target.closest('.code-copy');
+    if (cp) { const code = cp.closest('.code-block').querySelector('code').innerText; copyText(code).then(() => { cp.textContent = t('common.copied'); setTimeout(() => cp.textContent = 'Copy', 1200); }); return; }
+    const fl = e.target.closest('.file-link');
+    if (fl) { e.preventDefault(); emit('open-file', fl.dataset.path.replace(/^file:\/\//, '').replace(/#.*$/, '')); }
+  }
+
+  jumpMessage(dir) {
+    const users = [...this.inner.querySelectorAll('.msg-user')];
+    if (!users.length) return;
+    const top = this.timeline.getBoundingClientRect().top;
+    let idx = users.findIndex(u => u.getBoundingClientRect().top - top > 5);
+    if (idx < 0) idx = users.length;
+    const target = dir < 0 ? users[Math.max(0, idx - 2)] : users[Math.min(users.length - 1, idx)];
+    if (target) { this.stick = false; target.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+  }
+
+  // ---------------- composer ----------------
+  buildComposer() {
+    this.docks = h('div.col', { style: { gap: '8px' } });
+    this.ta = h('textarea', { rows: 1, placeholder: t('prompt.placeholder'), spellcheck: true, dir: 'auto' });
+    this.atts = h('div.composer-atts');
+    this.bar = h('div.composer-bar');
+    this.composer = h('div.composer', this.atts, this.ta, this.bar);
+    this.fileInput = h('input', { type: 'file', multiple: true, style: { display: 'none' }, on: { change: () => { this.addFiles([...this.fileInput.files]); this.fileInput.value = ''; } } });
+    this.composerInner = h('div.composer-inner', this.docks, this.composer, this.fileInput);
+    this.composerWrap.appendChild(this.composerInner);
+    this.ta.value = state.drafts[this.id] || '';
+    this.ta.addEventListener('input', () => { this.autosize(); this.onInput(); state.drafts[this.id] = this.ta.value; });
+    this.ta.addEventListener('keydown', e => this.onKey(e));
+    this.ta.addEventListener('click', () => this.onInput());
+    this.ta.addEventListener('paste', e => {
+      const files = [...(e.clipboardData && e.clipboardData.files || [])];
+      if (files.length) { e.preventDefault(); this.addFiles(files); }
+    });
+    this.composer.addEventListener('dragover', e => { e.preventDefault(); this.composer.classList.add('drag'); });
+    this.composer.addEventListener('dragleave', () => this.composer.classList.remove('drag'));
+    this.composer.addEventListener('drop', e => { e.preventDefault(); this.composer.classList.remove('drag'); this.addFiles([...e.dataTransfer.files]); });
+    this.autosize();
+    if (!state.isTouch) setTimeout(() => this.ta.focus(), 50);
+  }
+
+  autosize() { this.ta.style.height = 'auto'; this.ta.style.height = Math.min(this.ta.scrollHeight, innerHeight * 0.4) + 'px'; this.composer.classList.toggle('shell', this.ta.value.startsWith('!')); this.ta.placeholder = this.ta.value.startsWith('!') ? t('prompt.shellPlaceholder') : t('prompt.placeholder'); this.renderSendBtn(); }
+
+  async addFiles(files) {
+    for (const f of files) {
+      try {
+        if (f.type.startsWith('image/')) this.attachments.push({ kind: 'image', name: f.name || 'image.png', mimeType: f.type, data: await fileToBase64(f) });
+        else if (f.size < 1024 * 1024) this.attachments.push({ kind: 'text', name: f.name, text: await fileToText(f) });
+        else toast(`${f.name}: too large (max 1MB for text files)`, 'error');
+      } catch (e) { toast(e.message, 'error'); }
+    }
+    this.renderAtts();
+  }
+
+  renderAtts() {
+    this.atts.innerHTML = '';
+    this.attachments.forEach((a, i) => this.atts.appendChild(h('span.chip', a.kind === 'image' ? h('img', { src: `data:${a.mimeType};base64,${a.data}` }) : icon('file', 13), h('span.ellipsis', a.name),
+      h('button.icon-btn.sm', { on: { click: () => { this.attachments.splice(i, 1); this.renderAtts(); } } }, icon('x', 12)))));
+    this.renderSendBtn();
+  }
+
+  renderComposerState() {
+    const s = this.s; if (!s) return;
+    // docks: permissions, queue, todos
+    this.docks.innerHTML = '';
+    for (const perm of s.permissions) this.docks.appendChild(this.renderPermission(perm));
+    if (s.queue && s.queue.length) {
+      this.docks.appendChild(h('div.dock', h('div.dock-head', icon('list', 14), h('b', t('session.queued', { count: s.queue.length }))),
+        h('div.dock-body', s.queue.map(qi => h('div.queue-item', h('span.grow.ellipsis', qi.preview), h('button.icon-btn.sm', { title: 'Remove', on: { click: () => DEL(`/api/sessions/${this.id}/queue/${qi.id}`) } }, icon('x', 13)))))));
+    }
+    if (s.todos && s.todos.length && s.todos.some(x => x.status !== 'done' && x.status !== 'completed') ) {
+      const done = s.todos.filter(x => x.status === 'done' || x.status === 'completed').length;
+      const cur = s.todos.find(x => x.status === 'in_progress');
+      const collapsed = this.todoCollapsed ?? state.isTouch;
+      const dock = h('div.dock' + (collapsed ? '.collapsed' : ''), h('div.dock-head', { on: { click: () => { this.todoCollapsed = !dock.classList.contains('collapsed'); dock.classList.toggle('collapsed'); } } },
+        icon('list', 14), h('b', t('todo.title')), h('span', `${done}/${s.todos.length}`), cur ? h('span.ellipsis.grow', '· ' + cur.title) : h('span.grow'), icon('chevronDown', 13)),
+        h('div.dock-body', stepsList(s.todos)));
+      this.docks.appendChild(dock);
+    }
+    this.renderBar();
+  }
+
+  renderPermission(perm) {
+    const tc = perm.toolCall || {};
+    const p = Object.assign({ rawInput: tc.rawInput || tc.args }, tc);
+    const l = toolLabel(p);
+    const detail = h('div.perm-detail');
+    const items = diffItems(p);
+    if (items.length) items.forEach(it => detail.appendChild(renderDiff(it.before, it.after, it.path)));
+    else if ((p.rawInput || {}).CommandLine) detail.appendChild(h('pre.out', '$ ' + p.rawInput.CommandLine));
+    else detail.appendChild(h('pre.out', JSON.stringify(p.rawInput || {}, null, 2)));
+    const respond = async (optionId, always) => { try { await POST(`/api/sessions/${this.id}/permission`, { permissionId: perm.id, optionId, always }); } catch (e) { toast(e.message, 'error'); } };
+    const allow = perm.options.find(o => o.kind === 'allow_once') || perm.options.find(o => /^allow/.test(o.kind));
+    const allowAlways = perm.options.find(o => o.kind === 'allow_always');
+    const deny = perm.options.find(o => /^reject/.test(o.kind));
+    const btns = [];
+    if (allow) btns.push(h('button.btn.primary', { on: { click: () => respond(allow.optionId) } }, icon('check', 14), t('perm.allow')));
+    if (allowAlways) btns.push(h('button.btn', { on: { click: () => respond(allowAlways.optionId) } }, allowAlways.name));
+    else if (allow) btns.push(h('button.btn', { title: `Auto-allow "${tc.name || tc.kind}" for this session`, on: { click: () => respond(allow.optionId, true) } }, t('perm.always')));
+    if (deny) btns.push(h('button.btn.danger', { on: { click: () => respond(deny.optionId) } }, icon('x', 14), t('perm.deny')));
+    for (const o of perm.options) if (![allow, allowAlways, deny].includes(o)) btns.push(h('button.btn', { on: { click: () => respond(o.optionId) } }, o.name));
+    return h('div.dock.perm', h('div.dock-head', icon('shield', 15), h('b', t('perm.title')), h('span.ellipsis.grow.mono', `${l.name} ${l.arg}`)),
+      h('div.perm-body', detail, h('div.perm-actions', btns)));
+  }
+
+  renderBar() {
+    const s = this.s; this.bar.innerHTML = '';
+    if (!s) return;
+    const pills = h('div.pills'); this.bar.appendChild(pills);
+    const bar = { appendChild: el => pills.appendChild(el) };
+    // mode
+    const modes = (s.modes && s.modes.availableModes) || [];
+    const mode = modes.find(m => m.id === (s.modes && s.modes.currentModeId));
+    if (modes.length) bar.appendChild(h('button.pill' + (mode && mode.id !== 'default' ? '.on' : ''), { title: (mode && mode.description) || t('prompt.mode'), on: { click: e => menu(e.currentTarget, modes.map(m => ({ icon: m.id === mode?.id ? 'check' : 'zap', label: m.name, hint: '', run: () => this.setMode(m.id) }))) } }, icon(mode && mode.id === 'plan' ? 'list' : 'zap', 13), mode ? mode.name : 'Mode'));
+    // model
+    const model = s.models && s.models.availableModels.find(m => m.modelId === s.models.currentModelId);
+    const fam = (s.configOptions || []).find(o => o.id === 'model');
+    const famName = fam && (fam.options.find(o => o.value === fam.currentValue) || {}).name;
+    bar.appendChild(h('button.pill', { title: t('model.choose'), on: { click: () => openModelPicker(s, id => this.setModel(id)) } }, icon('cpu', 13), h('span.ellipsis', { style: { maxWidth: '160px' } }, famName || (model ? model.name : 'Model'))));
+    // thinking level
+    const lvl = (s.configOptions || []).find(o => o.id === 'thought_level');
+    if (lvl) {
+      const curL = lvl.options.find(o => o.value === lvl.currentValue);
+      bar.appendChild(h('button.pill', { title: t('prompt.thinking'), on: { click: e => menu(e.currentTarget, lvl.options.map(o => ({ icon: o.value === lvl.currentValue ? 'check' : 'brain', label: o.name, run: () => this.setConfig('thought_level', o.value) }))) } }, icon('brain', 13), h('span.hide-mobile', curL ? curL.name : lvl.currentValue), h('span.show-mobile', (curL ? curL.name : '').slice(0, 1))));
+    }
+    // auto-accept
+    bar.appendChild(h('button.pill' + (s.autoApprove ? '.warn' : ''), { title: t('prompt.autoAccept'), on: { click: () => this.toggleAuto() } }, icon('shield', 13), s.autoApprove ? h('span.hide-mobile', 'Auto') : null));
+    const right = h('div.row', { style: { gap: '6px', flex: 'none' } }); this.bar.appendChild(right);
+    bar.appendChild = el => right.appendChild(el); bar.append = (...els) => right.append(...els);
+    // context ring
+    if (s.usage && s.usage.size) {
+      const pct = Math.min(1, s.usage.used / s.usage.size);
+      const R = 9, C = 2 * Math.PI * R;
+      const ring = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      ring.setAttribute('viewBox', '0 0 22 22'); ring.setAttribute('class', 'ctx-ring');
+      ring.innerHTML = `<circle cx="11" cy="11" r="${R}" fill="none" stroke="var(--border-strong)" stroke-width="2.5"/><circle cx="11" cy="11" r="${R}" fill="none" stroke="${pct > .8 ? 'var(--danger)' : pct > .5 ? 'var(--warning)' : 'var(--accent)'}" stroke-width="2.5" stroke-dasharray="${C * pct} ${C}" transform="rotate(-90 11 11)" stroke-linecap="round"/>`;
+      const tk = s.tokens || {};
+      bar.appendChild(h('span.row', { style: { gap: '4px' }, title: `${t('prompt.context')}: ${fmtNum(s.usage.used)} / ${fmtNum(s.usage.size)} (${Math.round(pct * 100)}%)\nIn ${fmtNum(tk.input)} · Out ${fmtNum(tk.output)} · Cached ${fmtNum(tk.cached)} · Thought ${fmtNum(tk.thought)}` }, ring, h('span.faint.hide-mobile', { style: { fontSize: '11.5px' } }, Math.round(pct * 100) + '%')));
+    }
+    bar.appendChild(h('button.icon-btn', { title: t('prompt.attach'), on: { click: () => this.fileInput.click() } }, icon('paperclip', 16)));
+    this.stopBtn = h('button.send-btn.stop', { title: t('prompt.stop') + ' (Esc Esc)', on: { click: () => this.cancel() } }, icon('stop', 14));
+    this.sendBtn = h('button.send-btn', { title: t('prompt.send'), on: { click: () => this.submit() } }, icon('send', 16));
+    bar.append(this.stopBtn, this.sendBtn);
+    this.renderSendBtn();
+  }
+
+  renderSendBtn() {
+    if (!this.sendBtn) return;
+    const s = this.s; const running = s && s.running;
+    const has = this.ta.value.trim() || this.attachments.length;
+    this.stopBtn.classList.toggle('hidden', !running);
+    this.sendBtn.classList.toggle('hidden', running && !has);
+    this.sendBtn.disabled = !has;
+    this.sendBtn.title = running ? (state.prefs.followup === 'steer' ? t('prompt.steer') : t('prompt.queue')) : t('prompt.send');
+  }
+
+  async setMode(id) { try { await POST(`/api/sessions/${this.id}/mode`, { modeId: id }); } catch (e) { toast(e.message, 'error'); } }
+  async setModel(id) { try { await POST(`/api/sessions/${this.id}/model`, { modelId: id }); } catch (e) { toast(e.message, 'error'); } }
+  async setConfig(cid, v) { try { await POST(`/api/sessions/${this.id}/config`, { configId: cid, value: v }); } catch (e) { toast(e.message, 'error'); } }
+  cycleMode(dir = 1) {
+    const s = this.s; const modes = (s && s.modes && s.modes.availableModes) || []; if (!modes.length) return;
+    const i = modes.findIndex(m => m.id === s.modes.currentModeId);
+    const next = modes[(i + dir + modes.length) % modes.length];
+    this.setMode(next.id); toast(`${t('prompt.mode')}: ${next.name}`);
+  }
+  cycleEffort() {
+    const s = this.s; const lvl = s && (s.configOptions || []).find(o => o.id === 'thought_level'); if (!lvl) return;
+    const i = lvl.options.findIndex(o => o.value === lvl.currentValue);
+    const next = lvl.options[(i + 1) % lvl.options.length];
+    this.setConfig('thought_level', next.value); toast(`${t('prompt.thinking')}: ${next.name}`);
+  }
+  async cancel() { try { await POST(`/api/sessions/${this.id}/cancel`); } catch (e) { toast(e.message, 'error'); } }
+
+  // ---- popups ----
+  onInput() {
+    const v = this.ta.value, pos = this.ta.selectionStart;
+    const before = v.slice(0, pos);
+    const slash = /^\/(\S*)$/.exec(before);
+    const at = /(^|\s)@([^\s]*)$/.exec(before);
+    if (slash) this.showCommands(slash[1]);
+    else if (at) this.showFiles(at[2], pos - at[2].length - 1);
+    else this.closePopup();
+  }
+
+  closePopup() { if (this.popup) { this.popup.el.remove(); this.popup = null; } }
+
+  openPopup(items, onPick, headText) {
+    this.closePopup();
+    if (!items.length) return;
+    const el = h('div.popup');
+    if (headText) el.appendChild(h('div.popup-head', headText));
+    const rows = items.map((it, i) => {
+      const r = h('div.popup-item' + (i === 0 ? '.sel' : ''), it.icon ? icon(it.icon, 14) : null, h('span.name', it.label), it.desc ? h('span.desc', it.desc) : null);
+      r.addEventListener('mousedown', e => { e.preventDefault(); onPick(it); this.closePopup(); });
+      el.appendChild(r); return r;
+    });
+    this.composerInner.appendChild(el);
+    this.popup = { el, rows, items, sel: 0, onPick };
+  }
+
+  showCommands(qq) {
+    const s = this.s;
+    const local = [
+      { label: '/new', desc: t('session.new'), run: () => runCmd('session.new') },
+      { label: '/model', desc: t('model.choose'), run: () => openModelPicker(s, id => this.setModel(id)) },
+      { label: '/mode', desc: t('mode.cycle'), run: () => this.cycleMode() },
+      { label: '/export', desc: t('session.exportMd'), run: () => download(`session-${this.id}.md`, sessionToMarkdown(s), 'text/markdown') },
+      { label: '/terminal', desc: t('terminal.new'), run: () => emit('panel', 'terminal', true) },
+      { label: '/review', desc: t('panel.review'), run: () => emit('panel', 'review', true) },
+      { label: '/settings', desc: t('settings.title'), run: () => runCmd('settings.open') },
+      { label: '/shortcuts', desc: t('shortcuts.title'), run: () => runCmd('help.shortcuts') },
+    ].map(x => Object.assign(x, { icon: 'zap', local: true }));
+    const agy = ((s && s.commands) || []).map(c => ({ label: '/' + c.name, desc: c.description, icon: 'sparkles', name: c.name }));
+    const all = agy.concat(local).filter(c => c.label.slice(1).toLowerCase().includes(qq.toLowerCase())).slice(0, 40);
+    this.openPopup(all, it => {
+      if (it.local) { this.ta.value = ''; this.autosize(); it.run(); }
+      else { this.ta.value = it.label + ' '; this.autosize(); this.ta.focus(); }
+    }, 'Commands');
+  }
+
+  showFiles = debounce(async (qq, atPos) => {
+    const s = this.s; if (!s) return;
+    let files = [];
+    try { files = await GET('/api/fs/search?' + q({ cwd: s.cwd, q: qq })); } catch (_) {}
+    const cur = this.ta.value.slice(0, this.ta.selectionStart);
+    if (!/(^|\s)@([^\s]*)$/.test(cur)) return;
+    this.openPopup(files.slice(0, 30).map(f => ({ label: f, icon: f.endsWith('/') ? 'folder' : 'file' })), it => {
+      const v = this.ta.value; const pos = this.ta.selectionStart;
+      const start = v.slice(0, pos).lastIndexOf('@');
+      this.ta.value = v.slice(0, start) + '@' + it.label + ' ' + v.slice(pos);
+      this.mentions.add(it.label);
+      const np = start + it.label.length + 2; this.ta.setSelectionRange(np, np); this.ta.focus(); this.autosize();
+    }, 'Files');
+  }, 90);
+
+  onKey(e) {
+    if (this.popup) {
+      const p = this.popup;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault(); p.rows[p.sel].classList.remove('sel');
+        p.sel = (p.sel + (e.key === 'ArrowDown' ? 1 : -1) + p.rows.length) % p.rows.length;
+        p.rows[p.sel].classList.add('sel'); p.rows[p.sel].scrollIntoView({ block: 'nearest' }); return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); const it = p.items[p.sel]; this.closePopup(); p.onPick(it); return; }
+      if (e.key === 'Escape') { e.preventDefault(); this.closePopup(); return; }
+    }
+    if (e.key === 'Tab' && e.shiftKey) { e.preventDefault(); this.cycleMode(); return; }
+    if (e.key === 'Escape') {
+      if (this.s && this.s.running) {
+        if (Date.now() - this.lastEsc < 1500) { this.cancel(); this.lastEsc = 0; toast(t('prompt.stop')); }
+        else { this.lastEsc = Date.now(); toast('Press Esc again to interrupt', 'info', 1500); }
+      }
+      return;
+    }
+    if (e.key === 'Enter' && !e.isComposing) {
+      const mod = e.ctrlKey || e.metaKey;
+      if ((state.prefs.enterSend && !e.shiftKey && !mod) || (mod)) {
+        e.preventDefault();
+        this.submit(mod && e.shiftKey ? 'steer' : undefined);
+      }
+    }
+    if (e.key === 'ArrowUp' && !this.ta.value && this.s) {
+      const last = [...this.s.messages].reverse().find(m => m.role === 'user');
+      if (last) { e.preventDefault(); this.ta.value = last.parts.filter(p => p.type === 'text').map(p => p.text).join('\n'); this.autosize(); }
+    }
+  }
+
+  async submit(how) {
+    const text = this.ta.value;
+    if (!text.trim() && !this.attachments.length) return;
+    const s = this.s; if (!s) return;
+    this.closePopup();
+    if (text.startsWith('!')) {
+      const cmd = text.slice(1).trim();
+      this.ta.value = ''; this.autosize(); state.drafts[this.id] = '';
+      try { await POST(`/api/sessions/${this.id}/shell`, { command: cmd }); } catch (e) { toast(e.message, 'error'); }
+      return;
+    }
+    await this.send(text, how);
+  }
+
+  async send(text, how) {
+    const s = this.s; if (!s) return;
+    const blocks = [];
+    if (text.trim()) blocks.push({ type: 'text', text });
+    const seen = new Set();
+    for (const m of text.matchAll(/(?:^|\s)@([^\s]+)/g)) {
+      const rel = m[1].replace(/[.,;:!?)]+$/, '');
+      if (seen.has(rel) || !(this.mentions.has(rel) || /[./]/.test(rel))) continue;
+      seen.add(rel);
+      const abs = rel.startsWith('/') ? rel : (s.cwd.replace(/\/$/, '') + '/' + rel.replace(/\/$/, ''));
+      blocks.push({ type: 'resource_link', uri: 'file://' + abs, name: rel });
+    }
+    for (const a of this.attachments) {
+      if (a.kind === 'image') blocks.push({ type: 'image', mimeType: a.mimeType, data: a.data });
+      else blocks.push({ type: 'resource', resource: { uri: 'file:///attachments/' + a.name, mimeType: 'text/plain', text: a.text } });
+    }
+    const steer = how === 'steer' || (s.running && state.prefs.followup === 'steer');
+    this.ta.value = ''; this.attachments = []; this.mentions.clear(); state.drafts[this.id] = '';
+    this.renderAtts(); this.autosize(); this.stick = true;
+    try {
+      const r = await POST(`/api/sessions/${this.id}/prompt`, { prompt: blocks, steer });
+      if (r.queued) toast(t('session.queued', { count: (this.s.queue || []).length || 1 }));
+    } catch (e) { toast(e.message, 'error'); this.ta.value = text; this.autosize(); }
+  }
+
+  insertMention(rel) {
+    const v = this.ta.value;
+    this.ta.value = (v && !/\s$/.test(v) ? v + ' ' : v) + '@' + rel + ' ';
+    this.mentions.add(rel); this.autosize(); this.ta.focus();
+  }
+}
+
+function stepsList(steps) {
+  return h('div.steps-inline', steps.map(st => {
+    const status = st.status === 'completed' ? 'done' : st.status;
+    return h('div.step.' + status, h('span.box', status === 'done' ? icon('check', 10) : status === 'failed' ? icon('x', 10) : null), h('span', st.title || st.content));
+  }));
+}

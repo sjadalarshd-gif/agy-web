@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>agy — sign in</title>
+<link rel="icon" href="/icons/icon.svg" type="image/svg+xml" />
+<style>
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; background: #07080b; color: #e8eaf0; font-family: Inter, ui-sans-serif, system-ui, sans-serif; }
+  body { display: grid; place-items: center; padding: 20px; }
+  .card { width: 100%; max-width: 360px; background: #0c0d12; border: 1px solid #22252f; border-radius: 16px; padding: 28px; display: flex; flex-direction: column; gap: 14px; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
+  .mark { width: 52px; height: 52px; border-radius: 16px; background: linear-gradient(135deg, #7c8cff, #c084fc); display: grid; place-items: center; font-weight: 800; font-size: 24px; color: #fff; margin: 0 auto 4px; }
+  h1 { margin: 0; text-align: center; font-size: 20px; }
+  p { margin: 0; text-align: center; color: #9aa0b2; font-size: 13px; line-height: 1.5; }
+  input { height: 42px; border-radius: 10px; border: 1px solid #323746; background: #13151c; color: inherit; padding: 0 12px; font-size: 15px; outline: none; }
+  input:focus { border-color: #7c8cff; box-shadow: 0 0 0 3px rgba(124,140,255,.2); }
+  button { height: 42px; border: 0; border-radius: 10px; background: #7c8cff; color: #0b0c10; font-weight: 600; font-size: 15px; cursor: pointer; }
+  .err { color: #f85149; font-size: 13px; text-align: center; min-height: 18px; }
+  code { background: #13151c; padding: 2px 6px; border-radius: 5px; font-size: 12px; }
+</style>
+</head>
+<body>
+  <form class="card" id="f">
+    <div class="mark">A</div>
+    <h1>agy web</h1>
+    <p>Enter the server password printed by <code>agy-web</code><br>(also in <code>~/.local/share/agy-web/config.json</code>).</p>
+    <input id="pw" type="password" placeholder="Password" autocomplete="current-password" autofocus />
+    <button type="submit">Sign in</button>
+    <div class="err" id="err"></div>
+  </form>
+<script>
+document.getElementById('f').addEventListener('submit', async e => {
+  e.preventDefault();
+  const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: document.getElementById('pw').value }) });
+  if (r.ok) location.reload(); else document.getElementById('err').textContent = 'Wrong password';
+});
+</script>
+</body>
+</html>

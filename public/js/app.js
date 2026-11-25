@@ -1,0 +1,373 @@
+// agy web — main entry: boot, live events, routing, sidebar, home screen, commands.
+import { h, icon, $, GET, POST, PATCH, DEL, q, toast, relTime, basename, shortPath, hashColor, debounce } from './util.js';
+import { t, getLang } from './i18n.js';
+import { state, on, emit, setPref, applyPrefs, activeSession, allProjects } from './store.js';
+import { register, installShortcuts, run as runCmd } from './keys.js';
+import { openPalette, openSettings, openProjectDialog, openModelPicker, openFileFinder, openShortcuts, confirmDialog, promptDialog, menu, picker } from './dialogs.js';
+import { sessionView, currentView } from './session.js';
+import { mountPanel, renderPanel, openFile, newTerminal } from './panels.js';
+
+const R = window.AgyReducer;
+applyPrefs();
+
+// ---------------- layout ----------------
+const app = h('div#app' + (state.prefs.sidebar ? '' : '.no-sidebar'));
+const sidebar = h('aside#sidebar');
+const main = h('main#main');
+const panel = h('section#panel.hidden');
+const scrim = h('div#scrim', { on: { click: () => app.classList.remove('sidebar-open') } });
+app.append(sidebar, main, panel, scrim);
+document.body.appendChild(app);
+mountPanel(panel);
+const mobile = () => innerWidth <= 900;
+
+// ---------------- data ----------------
+async function refreshList(force) {
+  try {
+    state.sessions = await GET('/api/sessions' + (force ? '?force=1' : ''));
+    state.sessionsLoaded = true;
+  } catch (e) { if (!/unauthorized/.test(e.message)) console.warn(e); }
+  renderSidebar(); emit('list-updated');
+  if (!state.activeId) renderMain();
+}
+const refreshListSoon = debounce(() => refreshList(), 600);
+on('refresh-list', () => refreshList());
+
+async function loadSession(id) {
+  try {
+    const meta = state.sessions.find(s => s.id === id);
+    const s = await GET(`/api/sessions/${id}` + (meta ? '?' + q({ cwd: meta.cwd }) : ''));
+    state.data.set(id, s);
+    if (meta && meta.title && meta.title !== s.title) s.customTitle = meta.title;
+    emit('session-updated', id, { sessionUpdate: 'x_replay_end' });
+  } catch (e) {
+    toast(e.message, 'error');
+    if (state.activeId === id) { const v = currentView(); if (v) { v.inner.innerHTML = ''; v.inner.appendChild(h('div.empty-state', icon('alert', 28), t('session.notFound'), h('div.faint', e.message), h('button.btn', { on: { click: () => loadSession(id) } }, t('common.retry')))); } }
+  }
+}
+
+// ---------------- live events (SSE) ----------------
+let es;
+function connect() {
+  es = new EventSource('/api/events');
+  es.addEventListener('hello', e => { const d = JSON.parse(e.data); state.connected = true; state.acp = d.acp; renderStatus(); if (state.wasDisconnected) { state.wasDisconnected = false; resync(); } });
+  es.addEventListener('update', e => {
+    const { id, update } = JSON.parse(e.data);
+    const s = state.data.get(id);
+    if (s) { R.apply(s, update); emit('session-updated', id, update); }
+    const k = update.sessionUpdate;
+    if (k === 'x_turn_start' || k === 'x_turn_end' || k === 'session_info_update' || k === 'x_permission_add' || k === 'x_permission_remove') {
+      const m = state.sessions.find(x => x.id === id);
+      if (m) {
+        if (k === 'x_turn_start') { m.running = true; m.updatedAt = new Date().toISOString(); }
+        if (k === 'x_turn_end') m.running = false;
+        if (k === 'session_info_update' && update.title && (!m.title || m.title === 'Untitled session' || m.title === m.agentTitle)) { m.title = update.title; m.agentTitle = update.title; }
+        if (k === 'x_permission_add') m.permissions = (m.permissions || 0) + 1;
+        if (k === 'x_permission_remove') m.permissions = Math.max(0, (m.permissions || 1) - 1);
+        renderSidebar();
+      } else refreshListSoon();
+    }
+  });
+  es.addEventListener('list', () => refreshListSoon());
+  es.addEventListener('projects', e => { state.projects = JSON.parse(e.data); renderSidebar(); if (!state.activeId) renderMain(); });
+  es.addEventListener('acp', e => { const d = JSON.parse(e.data); state.acp = d.status; renderStatus(); if (d.status === 'ready') { refreshListSoon(); if (state.activeId && !(state.data.get(state.activeId) || {}).loaded) loadSession(state.activeId); } });
+  es.addEventListener('attention', e => attention(JSON.parse(e.data)));
+  es.addEventListener('terminals', e => { state.terminals = JSON.parse(e.data); emit('terminals'); });
+  es.onerror = () => { state.connected = false; state.wasDisconnected = true; renderStatus(); };
+}
+async function resync() {
+  await refreshList(true);
+  if (state.activeId) await loadSession(state.activeId);
+}
+
+// ---------------- notifications ----------------
+let audioCtx;
+function beep(kind) {
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const notes = kind === 'error' ? [330, 220] : kind === 'permission' ? [660, 880, 660] : [523, 784];
+    notes.forEach((f, i) => {
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.type = 'sine'; o.frequency.value = f; o.connect(g); g.connect(audioCtx.destination);
+      const t0 = audioCtx.currentTime + i * 0.12;
+      g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(0.15, t0 + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.18);
+      o.start(t0); o.stop(t0 + 0.2);
+    });
+  } catch (_) {}
+}
+on('test-sound', () => beep('done'));
+function attention({ id, kind, text }) {
+  const key = kind === 'permission' ? 'perm' : kind === 'error' ? 'error' : 'done';
+  const p = state.prefs;
+  const visibleHere = document.visibilityState === 'visible' && state.activeId === id;
+  if (p.sound[key] && !(visibleHere && key === 'done')) beep(kind);
+  if (p.desktop && p.notify[key] && document.visibilityState !== 'visible' && 'Notification' in window && Notification.permission === 'granted') {
+    const meta = state.sessions.find(s => s.id === id);
+    const n = new Notification(kind === 'permission' ? t('perm.title') : kind === 'error' ? 'agy error' : 'agy', { body: (meta ? meta.title + ' — ' : '') + text, tag: id + kind, icon: '/icons/icon.svg' });
+    n.onclick = () => { window.focus(); openSession(id); n.close(); };
+  }
+  if (!visibleHere && kind !== 'done') toast(`${kind === 'permission' ? t('perm.title') : 'Error'}: ${text}`, kind === 'error' ? 'error' : 'info');
+  const total = state.sessions.reduce((a, s) => a + (s.permissions || 0), 0);
+  document.title = total ? `(${total}) agy` : 'agy';
+}
+
+// ---------------- routing ----------------
+function parseHash() {
+  const hs = location.hash.replace(/^#\/?/, '');
+  if (hs.startsWith('s/')) return { session: decodeURIComponent(hs.slice(2)) };
+  if (hs.startsWith('p/')) return { project: decodeURIComponent(hs.slice(2)) };
+  return {};
+}
+function route() {
+  const r = parseHash();
+  if (r.session) {
+    if (state.activeId !== r.session) {
+      state.activeId = r.session;
+      const meta = state.sessions.find(s => s.id === r.session);
+      if (meta) state.activeProject = meta.cwd;
+      renderMain();
+      if (!state.data.get(r.session) || !state.data.get(r.session).loaded) loadSession(r.session);
+    }
+  } else {
+    state.activeId = null;
+    if (r.project) state.activeProject = r.project;
+    renderMain();
+  }
+  renderSidebar();
+  if (mobile()) app.classList.remove('sidebar-open');
+}
+addEventListener('hashchange', route);
+export function openSession(id) { location.hash = '#/s/' + encodeURIComponent(id); }
+on('open-session', id => openSession(id));
+
+// ---------------- actions ----------------
+async function newSession(cwd, prompt) {
+  cwd = cwd || state.activeProject || (activeSession() && activeSession().cwd);
+  if (!cwd) { openProjectDialog(p => newSession(p.path, prompt)); return; }
+  const tId = toast(t('common.loading'));
+  try {
+    const body = { cwd };
+    if (state.prefs.defaultModel) body.model = state.prefs.defaultModel;
+    if (state.prefs.defaultMode) body.mode = state.prefs.defaultMode;
+    if (prompt) body.prompt = prompt;
+    const s = await POST('/api/sessions', body);
+    state.data.set(s.id, s);
+    state.sessions.unshift({ id: s.id, cwd: s.cwd, title: t('session.untitled'), updatedAt: new Date().toISOString(), running: !!prompt });
+    state.activeProject = s.cwd;
+    setPref('lastProject', s.cwd);
+    openSession(s.id);
+  } catch (e) { toast(e.message, 'error'); }
+}
+on('delete-session', async id => {
+  if (!(await confirmDialog(t('session.deleteConfirm'), { danger: true, okText: t('session.delete') }))) return;
+  try {
+    await DEL('/api/sessions/' + id);
+    state.sessions = state.sessions.filter(s => s.id !== id); state.data.delete(id);
+    if (state.activeId === id) location.hash = state.activeProject ? '#/p/' + encodeURIComponent(state.activeProject) : '#/';
+    renderSidebar();
+  } catch (e) { toast(e.message, 'error'); }
+});
+on('toggle-sidebar', () => toggleSidebar());
+function toggleSidebar() {
+  if (mobile()) app.classList.toggle('sidebar-open');
+  else { const v = !state.prefs.sidebar; setPref('sidebar', v); app.classList.toggle('no-sidebar', !v); }
+}
+on('panel', (tab, force) => togglePanel(tab, force));
+function togglePanel(tab, force) {
+  const p = state.panel;
+  if (p.open && p.tab === tab && !force) p.open = false;
+  else { p.open = true; p.tab = tab; }
+  if (tab === 'terminal' && force && p.open && state.terminals.length) newTerminal();
+  renderPanel(); emit('panel-changed');
+}
+on('panel-changed', () => { const v = currentView(); if (v) v.renderHeader(); });
+on('open-file', p => openFile(p));
+
+function sessionMenu(anchor, s) {
+  menu(anchor, [
+    { icon: 'edit', label: t('session.rename'), run: async () => { const v = await promptDialog(t('session.rename'), s.title); if (v !== null) { await PATCH('/api/sessions/' + s.id, { title: v.trim() || null }); refreshList(); } } },
+    { icon: 'pin', label: s.pinned ? t('session.unpin') : t('session.pin'), run: async () => { await PATCH('/api/sessions/' + s.id, { pinned: !s.pinned }); refreshList(); } },
+    { icon: 'archive', label: s.archived ? t('session.unarchive') : t('session.archive'), run: async () => { await PATCH('/api/sessions/' + s.id, { archived: !s.archived }); refreshList(); } },
+    '-',
+    { icon: 'trash', label: t('session.delete'), danger: true, run: () => emit('delete-session', s.id) },
+  ]);
+}
+function projectMenu(anchor, p) {
+  menu(anchor, [
+    { icon: 'plus', label: t('session.new'), run: () => newSession(p.path) },
+    { icon: 'terminal', label: t('terminal.new'), run: () => { state.activeProject = p.path; newTerminal(); } },
+    { icon: 'edit', label: t('session.rename'), run: async () => { const v = await promptDialog(t('session.rename'), p.name); if (v) { if (!p.saved) await POST('/api/projects', { path: p.path }); await PATCH('/api/projects', { path: p.path, patch: { name: v } }); } } },
+    p.saved ? { icon: 'x', label: t('project.remove'), run: () => DEL('/api/projects?' + q({ path: p.path })) } : { icon: 'pin', label: t('project.add'), run: () => POST('/api/projects', { path: p.path }) },
+  ]);
+}
+
+// ---------------- sidebar ----------------
+const sbList = h('div.sb-list');
+const statusEl = h('div.status-chip.grow');
+const searchInput = h('input.input', { placeholder: t('session.search'), on: { input: debounce(() => { state.search = searchInput.value.trim().toLowerCase(); renderSidebar(); }, 120) } });
+function buildSidebar() {
+  sidebar.innerHTML = '';
+  searchInput.placeholder = t('session.search');
+  sidebar.append(
+    h('div.sb-head', h('a.logo', { href: '#/', style: { color: 'inherit', textDecoration: 'none' } }, h('div.logo-mark', 'A'), h('span', 'agy'), h('span.faint', { style: { fontWeight: 400, fontSize: '13px' } }, 'web')), h('span.grow'),
+      h('button.icon-btn', { title: t('project.open'), on: { click: () => openProjectDialog(p => { location.hash = '#/p/' + encodeURIComponent(p.path); }) } }, icon('folderOpen', 17)),
+      h('button.icon-btn.show-mobile', { on: { click: () => app.classList.remove('sidebar-open') } }, icon('x', 17))),
+    h('button.btn.sb-new', { on: { click: () => newSession() } }, icon('plus', 15), t('session.new'), h('kbd', { style: { marginInlineStart: 'auto' } }, 'Alt+N')),
+    h('div.sb-search', icon('search', 14), searchInput),
+    sbList,
+    h('div.sb-foot', statusEl,
+      h('button.icon-btn', { title: t('palette.title'), on: { click: () => openPalette() } }, icon('search', 16)),
+      h('button.icon-btn', { title: t('shortcuts.title'), on: { click: () => openShortcuts() } }, icon('keyboard', 16)),
+      h('button.icon-btn', { title: t('settings.title'), on: { click: () => openSettings() } }, icon('settings', 16))));
+  renderStatus();
+}
+
+function renderStatus() {
+  statusEl.innerHTML = '';
+  const st = !state.connected ? ['err', t('status.disconnected')] : state.acp === 'ready' ? ['ok', t('status.ready')] : state.acp === 'starting' ? ['warn', t('status.starting')] : ['err', t('status.error')];
+  statusEl.append(h('span.dot.' + st[0]), h('span.ellipsis', st[1]));
+  statusEl.onclick = () => openSettings('server');
+}
+
+function renderSidebar() {
+  const qq = state.search;
+  sbList.innerHTML = '';
+  const showArch = state.prefs.showArchived;
+  const projects = allProjects();
+  const byCwd = {};
+  for (const s of state.sessions) {
+    if (s.archived && !showArch) continue;
+    if (qq && !(s.title || '').toLowerCase().includes(qq) && !(s.cwd || '').toLowerCase().includes(qq)) continue;
+    (byCwd[s.cwd] = byCwd[s.cwd] || []).push(s);
+  }
+  if (!state.sessionsLoaded) sbList.appendChild(h('div.muted.pad', t('common.loading')));
+  for (const p of projects) {
+    const list = (byCwd[p.path] || []).sort((a, b) => (b.pinned - a.pinned) || String(b.updatedAt).localeCompare(String(a.updatedAt)));
+    if (qq && !list.length && !p.name.toLowerCase().includes(qq)) continue;
+    const collapsed = state.prefs.collapsed[p.path] ?? (!p.saved && p.path !== state.activeProject && !list.some(s => s.id === state.activeId));
+    const box = h('div.proj' + (collapsed && !qq ? '.collapsed' : ''));
+    const head = h('div.proj-head', { title: p.path, on: { click: () => { const c = !box.classList.contains('collapsed'); box.classList.toggle('collapsed', c); setPref('collapsed', Object.assign({}, state.prefs.collapsed, { [p.path]: c })); } } },
+      icon('chevronDown', 13, 'chev'), h('div.avatar', { style: { background: hashColor(p.path) } }, (p.name || '?')[0]), h('span.proj-name.ellipsis.grow', p.name),
+      list.some(s => s.running) ? h('span.dot.run') : null,
+      h('div.proj-actions',
+        h('button.icon-btn.sm', { title: t('session.new'), on: { click: e => { e.stopPropagation(); newSession(p.path); } } }, icon('plus', 14)),
+        h('button.icon-btn.sm', { on: { click: e => { e.stopPropagation(); projectMenu(e.currentTarget, p); } } }, icon('more', 14))));
+    const sessBox = h('div.proj-sessions');
+    const limit = state.prefs['expand:' + p.path] ? 1000 : 8;
+    list.slice(0, limit).forEach(s => sessBox.appendChild(sessionRow(s)));
+    if (list.length > limit) sessBox.appendChild(h('div.sb-more', { on: { click: () => { setPref('expand:' + p.path, true); renderSidebar(); } } }, `+${list.length - limit} more`));
+    if (!list.length) sessBox.appendChild(h('div.sb-more', { on: { click: () => newSession(p.path) } }, '+ ' + t('session.new')));
+    box.append(head, sessBox);
+    sbList.appendChild(box);
+  }
+  if (state.sessionsLoaded && !projects.length) sbList.appendChild(h('div.empty-state', t('project.none'), h('button.btn', { on: { click: () => openProjectDialog(p => newSession(p.path)) } }, icon('folderOpen', 15), t('project.open'))));
+  sbList.appendChild(h('div.sb-more', { style: { paddingInlineStart: '8px', marginTop: '8px' }, on: { click: () => { setPref('showArchived', !showArch); renderSidebar(); } } }, icon('archive', 12), ' ', showArch ? t('session.hideArchived') : t('session.showArchived')));
+}
+
+function sessionRow(s) {
+  const row = h('div.sess' + (s.id === state.activeId ? '.active' : ''), { title: s.title, on: { click: () => openSession(s.id), contextmenu: e => { e.preventDefault(); sessionMenu({ x: e.clientX, y: e.clientY }, s); } } },
+    s.running ? h('span.dot.run') : s.permissions ? h('span.badge.warn', '!') : s.pinned ? icon('pin', 12, 'pinmark') : null,
+    h('span.title.ellipsis', s.archived ? '🗄 ' + s.title : s.title),
+    h('span.time', relTime(s.updatedAt, getLang())),
+    h('div.acts', h('button.icon-btn.sm', { on: { click: e => { e.stopPropagation(); sessionMenu(e.currentTarget, s); } } }, icon('more', 14))));
+  return row;
+}
+
+// ---------------- main / home ----------------
+function renderMain() {
+  if (state.activeId) {
+    const v = currentView();
+    if (!v || v.id !== state.activeId) { main.innerHTML = ''; const nv = sessionView(state.activeId); main.appendChild(nv.el); }
+    return;
+  }
+  const v = currentView(); if (v) v.destroy();
+  main.innerHTML = '';
+  main.appendChild(renderHome());
+}
+
+function renderHome() {
+  const projects = allProjects();
+  const proj = state.activeProject && projects.find(p => p.path === state.activeProject) || (state.prefs.lastProject && projects.find(p => p.path === state.prefs.lastProject)) || projects[0];
+  const hdr = h('div.hdr', h('button.icon-btn', { on: { click: () => toggleSidebar() } }, icon(mobile() ? 'menu' : 'sidebar', 18)), h('div.hdr-title', h('span', { style: { fontWeight: 600 } }, proj ? proj.name : 'agy')), h('span.grow'),
+    h('button.icon-btn', { title: t('panel.files'), on: { click: () => togglePanel('files') } }, icon('folder', 17)),
+    h('button.icon-btn', { title: t('panel.terminal'), on: { click: () => togglePanel('terminal') } }, icon('terminal', 17)),
+    h('button.icon-btn', { title: t('settings.title'), on: { click: () => openSettings() } }, icon('settings', 17)));
+  // quick-start composer
+  const ta = h('textarea', { rows: 3, placeholder: t('prompt.placeholder'), dir: 'auto' });
+  let target = proj ? proj.path : null;
+  const projPill = h('button.pill', { on: { click: e => menu(e.currentTarget, projects.slice(0, 15).map(p => ({ icon: 'folder', label: p.name, hint: shortPath(p.path, state.home), run: () => { target = p.path; state.activeProject = p.path; projPill.lastChild.textContent = p.name; } })).concat(['-', { icon: 'folderOpen', label: t('project.open') + '…', run: () => openProjectDialog(p => { target = p.path; state.activeProject = p.path; renderMain(); }) }])) } }, icon('folder', 13), h('span', proj ? proj.name : t('home.pickProject')));
+  const go = () => { const v = ta.value.trim(); if (!target) return openProjectDialog(p => newSession(p.path, v ? [{ type: 'text', text: v }] : undefined)); newSession(target, v ? [{ type: 'text', text: v }] : undefined); };
+  ta.addEventListener('keydown', e => { if (e.key === 'Enter' && ((state.prefs.enterSend && !e.shiftKey) || e.ctrlKey || e.metaKey)) { e.preventDefault(); go(); } });
+  const composer = h('div.composer', ta, h('div.composer-bar', projPill, h('span.spacer'), h('button.send-btn', { title: t('home.start'), on: { click: go } }, icon('send', 16))));
+  const recentSessions = state.sessions.filter(s => !s.archived && (!proj || s.cwd === proj.path)).slice(0, 8);
+  const home = h('div.home', h('div.home-inner',
+    h('div.hero', h('div.logo-mark', 'A'), h('h1', 'agy'), h('p', t('app.tagline'))),
+    composer,
+    projects.length ? h('div', h('div.section-title', t('project.recent'), h('span.grow'), h('button.btn.sm.ghost', { on: { click: () => openProjectDialog(p => { location.hash = '#/p/' + encodeURIComponent(p.path); }) } }, icon('plus', 13), t('project.add'))),
+      h('div.cards', projects.slice(0, 9).map(p => h('div.card', { style: p.path === (proj && proj.path) ? { borderColor: 'var(--accent)' } : null, on: { click: () => { location.hash = '#/p/' + encodeURIComponent(p.path); } } },
+        h('div.avatar', { style: { background: hashColor(p.path) } }, (p.name || '?')[0]), h('div.grow', { style: { minWidth: 0 } }, h('div.ellipsis', { style: { fontWeight: 600 } }, p.name), h('div.faint.ellipsis.mono', { style: { fontSize: '11px' } }, shortPath(p.path, state.home)))))))
+      : h('div.empty-state', h('button.btn.primary', { on: { click: () => openProjectDialog(p => newSession(p.path)) } }, icon('folderOpen', 15), t('project.open'))),
+    recentSessions.length ? h('div', h('div.section-title', t('session.recent') + (proj ? ' · ' + proj.name : '')), h('div.list-rows', recentSessions.map(s => h('div.list-row', { on: { click: () => openSession(s.id) } },
+      s.running ? h('span.dot.run') : icon('message', 15), h('span.grow.ellipsis', s.title), h('span.faint', { style: { fontSize: '12px' } }, relTime(s.updatedAt, getLang())))))) : null,
+  ));
+  return h('div.grow', { style: { display: 'flex', flexDirection: 'column', minHeight: 0 } }, hdr, home);
+}
+
+on('rerender', () => { buildSidebar(); renderSidebar(); if (!state.activeId) renderMain(); renderPanel(); });
+
+// ---------------- commands ----------------
+const G = { s: 'Session', v: 'View', m: 'Model and agent', n: 'Navigation', p: 'Project', a: 'App' };
+const hasSession = () => !!state.activeId;
+register({ id: 'palette', title: () => t('palette.title'), group: G.a, keys: 'mod+k', icon: 'search', run: openPalette });
+register({ id: 'palette2', title: () => t('palette.title') + ' ', group: G.a, keys: 'mod+shift+p', icon: 'search', run: openPalette, hidden: true });
+register({ id: 'session.new', title: () => t('session.new'), group: G.s, keys: 'alt+n', icon: 'plus', run: () => newSession() });
+register({ id: 'project.open', title: () => t('project.open'), group: G.p, keys: 'mod+o', icon: 'folderOpen', run: () => openProjectDialog(p => { location.hash = '#/p/' + encodeURIComponent(p.path); }) });
+register({ id: 'file.open', title: () => t('files.open'), group: G.p, keys: 'mod+p', icon: 'file', run: () => openFileFinder((activeSession() && activeSession().cwd) || state.activeProject || state.home, f => openFile(f)) });
+register({ id: 'settings.open', title: () => t('settings.title'), group: G.a, keys: 'mod+,', icon: 'settings', run: () => openSettings() });
+register({ id: 'help.shortcuts', title: () => t('shortcuts.title'), group: G.a, keys: 'mod+/', icon: 'keyboard', run: openShortcuts });
+register({ id: 'view.sidebar', title: 'Toggle sidebar', group: G.v, keys: 'mod+b', icon: 'sidebar', run: toggleSidebar });
+register({ id: 'view.review', title: 'Toggle review', group: G.v, keys: 'alt+r', icon: 'diff', run: () => togglePanel('review') });
+register({ id: 'view.files', title: 'Toggle file tree', group: G.v, keys: 'alt+f', icon: 'folder', run: () => togglePanel('files') });
+register({ id: 'view.terminal', title: 'Toggle terminal', group: G.v, keys: 'mod+`', icon: 'terminal', run: () => togglePanel('terminal') });
+register({ id: 'terminal.new', title: () => t('terminal.new'), group: G.v, keys: 'mod+shift+`', icon: 'terminal', run: () => newTerminal() });
+register({ id: 'theme.toggle', title: 'Toggle light / dark', group: G.v, keys: 'alt+shift+l', icon: 'moon', run: () => setPref('scheme', document.documentElement.dataset.scheme === 'dark' ? 'light' : 'dark') });
+register({ id: 'model.choose', title: () => t('model.choose'), group: G.m, keys: 'alt+m', icon: 'cpu', when: hasSession, run: () => { const v = currentView(); if (v && v.s) openModelPicker(v.s, id => v.setModel(id)); } });
+register({ id: 'mode.cycle', title: () => t('mode.cycle'), group: G.m, keys: 'mod+.', icon: 'zap', when: hasSession, run: () => currentView()?.cycleMode() });
+register({ id: 'effort.cycle', title: () => t('effort.cycle'), group: G.m, keys: 'alt+e', icon: 'brain', when: hasSession, run: () => currentView()?.cycleEffort() });
+register({ id: 'auto.toggle', title: () => t('prompt.autoAccept'), group: G.m, keys: 'mod+shift+a', icon: 'shield', when: hasSession, run: () => currentView()?.toggleAuto() });
+register({ id: 'session.stop', title: () => t('prompt.stop'), group: G.s, keys: '', icon: 'stop', when: () => !!(activeSession() && activeSession().running), run: () => currentView()?.cancel() });
+register({ id: 'session.compact', title: () => t('session.compact'), group: G.s, keys: '', icon: 'layers', when: hasSession, run: () => currentView()?.send('/compact') });
+register({ id: 'session.rename', title: () => t('session.rename'), group: G.s, keys: 'mod+shift+r', icon: 'edit', when: hasSession, run: () => currentView()?.rename() });
+register({ id: 'session.export', title: () => t('session.exportMd'), group: G.s, keys: 'mod+shift+e', icon: 'download', when: hasSession, run: () => { const v = currentView(); v && v.moreMenu(document.querySelector('.hdr .icon-btn:last-child')); } });
+register({ id: 'session.delete', title: () => t('session.delete'), group: G.s, keys: '', icon: 'trash', when: hasSession, run: () => emit('delete-session', state.activeId) });
+register({ id: 'session.copyId', title: () => t('session.copyId'), group: G.s, keys: '', icon: 'hash', when: hasSession, run: () => navigator.clipboard?.writeText(state.activeId).then(() => toast(t('common.copied'), 'success')) });
+register({ id: 'msg.prev', title: () => t('msg.prev'), group: G.n, keys: 'alt+arrowup', icon: 'arrowUp', when: hasSession, run: () => currentView()?.jumpMessage(-1) });
+register({ id: 'msg.next', title: () => t('msg.next'), group: G.n, keys: 'alt+arrowdown', icon: 'arrowDown', when: hasSession, run: () => currentView()?.jumpMessage(1) });
+register({ id: 'session.prev', title: 'Previous session', group: G.n, keys: 'alt+arrowleft', icon: 'chevronLeft', run: () => cycleSession(-1) });
+register({ id: 'session.next', title: 'Next session', group: G.n, keys: 'alt+arrowright', icon: 'chevronRight', run: () => cycleSession(1) });
+register({ id: 'focus.input', title: 'Focus input', group: G.n, keys: 'mod+l', icon: 'edit', when: hasSession, run: () => currentView()?.ta.focus() });
+register({ id: 'home', title: 'Go home', group: G.n, keys: 'alt+h', icon: 'home', run: () => { location.hash = '#/'; } });
+register({ id: 'acp.restart', title: 'Restart agy process', group: G.a, keys: '', icon: 'refresh', run: async () => { await POST('/api/acp/restart'); toast('Restarting agy…'); } });
+register({ id: 'list.refresh', title: 'Refresh sessions', group: G.a, keys: '', icon: 'refresh', run: () => refreshList(true) });
+register({ id: 'session.switch', title: 'Switch session…', group: G.n, keys: 'mod+j', icon: 'message', run: () => picker({ placeholder: t('session.search'), items: state.sessions.map(s => ({ label: s.title, hint: basename(s.cwd), icon: s.running ? 'refresh' : 'message', id: s.id })), onPick: it => openSession(it.id) }) });
+function cycleSession(d) {
+  const list = state.sessions.filter(s => !s.archived);
+  const i = list.findIndex(s => s.id === state.activeId);
+  const n = list[(i + d + list.length) % list.length]; if (n) openSession(n.id);
+}
+installShortcuts();
+
+// ---------------- boot ----------------
+(async function boot() {
+  buildSidebar();
+  try {
+    state.boot = await GET('/api/bootstrap');
+    state.home = state.boot.home; state.projects = state.boot.projects; state.acp = state.boot.acp; state.terminals = state.boot.terminals || [];
+  } catch (e) { toast(e.message, 'error'); }
+  connect();
+  route();
+  renderSidebar();
+  await refreshList();
+  route();
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+})();
