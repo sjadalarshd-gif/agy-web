@@ -114,6 +114,9 @@ const en = {
   'connect.url': 'Server address', 'connect.password': 'Password', 'connect.badUrl': 'Address must start with http:// or https://', 'connect.failed': 'Could not connect', 'connect.disconnect': 'Disconnect', 'connect.go': 'Connect',
   'connect.server': 'Server', 'connect.remote': 'Remote server', 'connect.local': 'This server', 'connect.change': 'Change', 'connect.session': 'Session', 'connect.protected': 'Password protected', 'connect.noAuth': 'No auth', 'connect.logout': 'Log out',
   'session.copyResume': 'Copy CLI resume command',
+  'connect.unreachable': 'Server unreachable — is agy-web running?', 'connect.termuxDesc': 'agy-web on this phone (Termux):', 'connect.termuxStart': 'Start server in Termux',
+  'connect.termuxStarting': 'Starting…', 'connect.termuxReady': 'Server running — enter the password', 'connect.termuxFail': 'Could not start Termux (install Termux and allow external apps)', 'connect.pairHint': 'or run in Termux:',
+
   'about.text': 'One web & mobile interface for many coding agents — Antigravity, OpenCode, Gemini CLI, Claude Code, Codex, Qwen Code, Goose, Kimi and any ACP agent — with sessions, projects, review & diffs, files, terminals, shared MCP extensions, themes and notifications.',
 };
 
@@ -231,6 +234,9 @@ const ar = {
   'connect.url': 'عنوان الخادم', 'connect.password': 'كلمة المرور', 'connect.badUrl': 'يجب أن يبدأ العنوان بـ http:// أو https://', 'connect.failed': 'تعذّر الاتصال', 'connect.disconnect': 'قطع الاتصال', 'connect.go': 'اتصال',
   'connect.server': 'الخادم', 'connect.remote': 'خادم بعيد', 'connect.local': 'هذا الخادم', 'connect.change': 'تغيير', 'connect.session': 'الجلسة', 'connect.protected': 'محمي بكلمة مرور', 'connect.noAuth': 'بدون حماية', 'connect.logout': 'تسجيل الخروج',
   'session.copyResume': 'نسخ أمر الاستئناف من سطر الأوامر',
+  'connect.unreachable': 'تعذّر الوصول للخادم — هل agy-web يعمل؟', 'connect.termuxDesc': 'agy-web على هذا الهاتف (Termux):', 'connect.termuxStart': 'شغّل الخادم في Termux',
+  'connect.termuxStarting': 'جارِ التشغيل…', 'connect.termuxReady': 'الخادم يعمل — أدخل كلمة المرور', 'connect.termuxFail': 'تعذّر تشغيل Termux (ثبّت Termux واسمح للتطبيقات الخارجية)', 'connect.pairHint': 'أو نفّذ في Termux:',
+
   'about.text': 'واجهة ويب وهاتف واحدة لعدة وكلاء برمجة — Antigravity وOpenCode وGemini CLI وClaude Code وCodex وQwen Code وGoose وKimi وأي وكيل ACP — مع الجلسات والمشاريع والمراجعة والفروقات والملفات والطرفيات وإضافات MCP المشتركة والسمات والإشعارات.',
 };
 

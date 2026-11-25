@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">agy web</string>
+    <string name="channel_agents">Agents</string>
+    <string name="channel_agents_desc">Finished turns, permission requests and errors</string>
+    <string name="saved">Saved</string>
+    <string name="save_failed">Could not save the file</string>
+    <string name="termux_missing">Termux is not installed</string>
+</resources>

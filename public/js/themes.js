@@ -49,5 +49,7 @@ export function applyTheme(id, scheme) {
   if (hl) hl.href = dark ? '/vendor/hljs-dark.css' : '/vendor/hljs-light.css';
   const meta = document.querySelector('meta[name=theme-color]');
   if (meta) meta.content = pal['bg-deep'];
+  // Android app: colour the status / navigation bars like the theme
+  try { if (window.AgyNative) window.AgyNative.setBars(pal['bg-deep'], dark); } catch (_) {}
   return dark;
 }

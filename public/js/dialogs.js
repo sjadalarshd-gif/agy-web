@@ -1,9 +1,9 @@
 // Dialogs: modal, confirm, prompt, context menu, lightbox, command palette,
 // model picker, project opener, file finder, settings, shortcuts.
-import { h, icon, $, GET, POST, PATCH, DEL, q, toast, basename, shortPath, hashColor, debounce, copyText, cfgOptions, conn, setConnection, isNativeApp, apiUrl } from './util.js';
+import { h, icon, $, GET, POST, PATCH, DEL, q, toast, basename, shortPath, hashColor, debounce, copyText, cfgOptions, conn, setConnection, isNativeApp, apiUrl, displayName } from './util.js';
 import { t, LANGS, getLang } from './i18n.js';
 import { state, setPref, emit, allProjects, agentInfo, usableAgents, defaultAgentId } from './store.js';
-import { requestNotifyPermission } from './native.js';
+import { requestNotifyPermission, hasKotlin, termuxStart } from './native.js';
 import { THEMES } from './themes.js';
 import { commands, keysFor, prettyKeys, setKeys, resetKeys, eventToKeys, run } from './keys.js';
 
@@ -129,10 +129,10 @@ export function openModelPicker(session, onPick) {
   const models = (session && session.models && session.models.availableModels) || [];
   const cur = session && session.models && session.models.currentModelId;
   const fam = m => m.name.replace(/\s*\((Low|Medium|High|XHigh)\)\s*$/i, '');
-  const items = models.map(m => ({ label: m.name, hint: m.modelId, group: vendorOf(m.modelId), id: m.modelId, family: fam(m) }));
+  const items = models.map(m => ({ label: m.name, keywords: m.modelId, group: vendorOf(m.modelId), id: m.modelId, family: fam(m) }));
   picker({
     placeholder: t('model.search'), items, groups: true,
-    render: (it) => h('div.pal-item', icon(it.id === cur ? 'check' : 'cpu', 16), h('span.lbl', it.label), h('span.hint.mono', it.id)),
+    render: (it) => h('div.pal-item', icon(it.id === cur ? 'check' : 'cpu', 16), h('span.lbl', { title: it.id }, it.label)),
     onPick: it => onPick(it.id),
   });
 }
@@ -147,11 +147,11 @@ function vendorOf(id) {
 // ---------- generic config-option picker (models from any provider, providers, …) ----------
 export function openConfigPicker(opt, onPick, { title } = {}) {
   const cur = opt.currentValue;
-  const items = cfgOptions(opt).map(o => ({ label: o.name || String(o.value), hint: o.value !== o.name ? String(o.value) : '', id: o.value, group: o.group || vendorOf(o.value), keywords: (o.description || '') + ' ' + o.value }));
+  const items = cfgOptions(opt).map(o => ({ label: displayName(o.name || String(o.value)), id: o.value, group: o.group || vendorOf(o.value), keywords: (o.name || '') + ' ' + (o.description || '') + ' ' + o.value }));
   const big = items.length > 12;
   picker({
     placeholder: (title || opt.name || t('model.choose')) + ` (${items.length})`, items, groups: big,
-    render: it => h('div.pal-item', icon(it.id === cur ? 'check' : 'cpu', 16), h('span.lbl', it.label), it.hint ? h('span.hint.mono', it.hint) : null),
+    render: it => h('div.pal-item', icon(it.id === cur ? 'check' : 'cpu', 16), h('span.lbl', { title: String(it.id) }, it.label)),
     onPick: it => onPick(it.id),
   });
 }
@@ -163,26 +163,47 @@ export function agentBadge(a, small) {
 }
 
 // ---------- connect to a server (mobile app / remote server) ----------
-export function openConnectDialog(onConnected) {
-  const urlIn = h('input.input.mono', { value: conn.base || 'http://192.168.1.10:4097', placeholder: 'https://my-server:4097', inputmode: 'url', autocapitalize: 'off', spellcheck: false });
+// exchange the password for a bearer token and remember the server
+export async function connectWith(base, password) {
+  base = String(base || '').trim().replace(/\/+$/, '');
+  if (!/^https?:\/\//.test(base)) throw new Error(t('connect.badUrl'));
+  let r;
+  try { r = await fetch(base + '/api/auth/token', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password }) }); }
+  catch (_) { throw new Error(t('connect.unreachable')); }
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || r.statusText);
+  setConnection(base, d.token);
+  return d;
+}
+// deep link from `agy-web app` (agyweb://connect?url=…&key=…) → Kotlin calls this
+window.__agyConnect = async (url, key) => {
+  try { await connectWith(url, key); location.reload(); }
+  catch (e) { toast(`${t('connect.failed')}: ${e.message}`, 'error'); openConnectDialog(() => location.reload(), url); }
+};
+
+export function openConnectDialog(onConnected, presetUrl) {
+  document.querySelectorAll('.connect-dialog').forEach(d => d.closest('.overlay')?.remove());
+  const urlIn = h('input.input.mono', { value: presetUrl || conn.base || (isNativeApp ? 'http://127.0.0.1:4097' : 'http://192.168.1.10:4097'), placeholder: 'https://my-server:4097', inputmode: 'url', autocapitalize: 'off', spellcheck: false });
   const pwIn = h('input.input', { type: 'password', placeholder: t('connect.password'), autocomplete: 'current-password' });
   const err = h('div.msg-error.hidden');
   const go = async () => {
     err.classList.add('hidden');
-    const base = urlIn.value.trim().replace(/\/+$/, '');
-    if (!/^https?:\/\//.test(base)) { err.textContent = t('connect.badUrl'); err.classList.remove('hidden'); return; }
-    try {
-      const r = await fetch(base + '/api/auth/token', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: pwIn.value }) });
-      const d = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(d.error || r.statusText);
-      setConnection(base, d.token);
-      m.close(); onConnected && onConnected();
-    } catch (e) { err.textContent = `${t('connect.failed')}: ${e.message}`; err.classList.remove('hidden'); }
+    try { await connectWith(urlIn.value, pwIn.value); m.close(); onConnected && onConnected(); }
+    catch (e) { err.textContent = `${t('connect.failed')}: ${e.message}`; err.classList.remove('hidden'); }
   };
   pwIn.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
   const m = modal({
     title: t('connect.title'), cls: 'connect-dialog',
-    body: h('div.dialog-body.col', h('div.muted', t('connect.desc')), h('label.col', { style: { gap: '4px' } }, h('span.faint', t('connect.url')), urlIn), h('label.col', { style: { gap: '4px' } }, h('span.faint', t('connect.password')), pwIn), err),
+    body: h('div.dialog-body.col', h('div.muted', t('connect.desc')), h('label.col', { style: { gap: '4px' } }, h('span.faint', t('connect.url')), urlIn), h('label.col', { style: { gap: '4px' } }, h('span.faint', t('connect.password')), pwIn), err,
+      hasKotlin() ? h('div.connect-termux', h('div.faint', t('connect.termuxDesc')), h('div.row', { style: { flexWrap: 'wrap', gap: '6px' } },
+        h('button.btn.sm', { on: { click: async e => {
+          const b = e.currentTarget; const r = termuxStart();
+          if (r !== 'ok') { err.textContent = t('connect.termuxFail') + ' (' + r + ')'; err.classList.remove('hidden'); return; }
+          b.disabled = true; b.textContent = t('connect.termuxStarting');
+          for (let i = 0; i < 30; i++) { await new Promise(r => setTimeout(r, 1000)); try { const x = await fetch('http://127.0.0.1:4097/api/health'); if (x.ok) { urlIn.value = 'http://127.0.0.1:4097'; b.textContent = t('connect.termuxReady'); pwIn.focus(); return; } } catch (_) {} }
+          b.disabled = false; b.textContent = t('connect.termuxStart'); err.textContent = t('connect.termuxFail'); err.classList.remove('hidden');
+        } } }, icon('play', 13), t('connect.termuxStart')),
+        h('span.faint', { style: { fontSize: '12px' } }, t('connect.pairHint'), ' ', h('code', 'agy-web app')))) : null),
     foot: [conn.base ? h('button.btn', { on: { click: () => { setConnection('', ''); location.reload(); } } }, t('connect.disconnect')) : null, h('button.btn.primary', { on: { click: go } }, t('connect.go'))],
   });
   setTimeout(() => (conn.base ? pwIn : urlIn).focus(), 30);

@@ -57,7 +57,7 @@ const TLS_CERT = flag('tls-cert', process.env.AGY_WEB_TLS_CERT || config.tlsCert
 const TLS_KEY = flag('tls-key', process.env.AGY_WEB_TLS_KEY || config.tlsKey || '');
 const TRUST_PROXY = !!flag('trust-proxy', process.env.AGY_WEB_TRUST_PROXY === '1' || config.trustProxy);
 // Origins allowed to call the API cross-origin with a bearer token (the mobile app's WebView).
-const CORS_ORIGINS = new Set(['capacitor://localhost', 'https://localhost', 'ionic://localhost']
+const CORS_ORIGINS = new Set(['https://appassets.androidplatform.net', 'capacitor://localhost', 'https://localhost', 'ionic://localhost']
   .concat(String(flag('cors', process.env.AGY_WEB_CORS || config.cors || '')).split(',').map(s => s.trim()).filter(s => s && s !== 'true')));
 const PUBLIC = path.join(__dirname, '..', 'public');
 const NM = path.join(__dirname, '..', 'node_modules');

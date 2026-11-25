@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The "A" from public/icons/icon.svg (512 viewport) scaled into the 72dp safe zone of a 108dp adaptive icon. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="512" android:viewportHeight="512">
+    <group android:scaleX="0.62" android:scaleY="0.62" android:pivotX="256" android:pivotY="256">
+        <path android:fillColor="#FFFFFFFF"
+            android:pathData="M256,104 L384,400 L326,400 L299,334 L213,334 L186,400 L128,400 Z M256,214 L226,288 L286,288 Z" />
+    </group>
+</vector>

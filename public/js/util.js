@@ -1,4 +1,5 @@
 // Small DOM / API / formatting helpers shared by all UI modules.
+import { nativeCopy, nativeSave } from './native.js';
 export const $ = (sel, root = document) => root.querySelector(sel);
 export const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -108,7 +109,7 @@ export const conn = {
   base: (localStorage.getItem('agyweb.server') || '').replace(/\/+$/, ''),
   token: localStorage.getItem('agyweb.token') || '',
 };
-export const isNativeApp = !!(window.Capacitor && (typeof window.Capacitor.isNativePlatform !== 'function' || window.Capacitor.isNativePlatform())) || /^(capacitor|ionic):$/.test(location.protocol);
+export const isNativeApp = !!window.AgyNative || !!(window.Capacitor && (typeof window.Capacitor.isNativePlatform !== 'function' || window.Capacitor.isNativePlatform())) || /^(capacitor|ionic):$/.test(location.protocol) || location.hostname === 'appassets.androidplatform.net';
 export function setConnection(base, token) {
   conn.base = String(base || '').replace(/\/+$/, ''); conn.token = token || '';
   if (conn.base) localStorage.setItem('agyweb.server', conn.base); else localStorage.removeItem('agyweb.server');
@@ -175,12 +176,14 @@ export function shortPath(p, home) { if (home && p && p.startsWith(home)) return
 export function escapeHtml(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 export function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
 export function copyText(t) {
+  if (nativeCopy(t)) return Promise.resolve();
   if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(t);
   const ta = h('textarea', { style: { position: 'fixed', opacity: 0 } }); ta.value = t; document.body.appendChild(ta); ta.select();
   try { document.execCommand('copy'); } finally { ta.remove(); }
   return Promise.resolve();
 }
 export function download(name, text, type = 'text/plain') {
+  if (nativeSave(name, text, type)) return;
   const a = h('a', { href: URL.createObjectURL(new Blob([text], { type })), download: name });
   document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
 }
@@ -293,3 +296,6 @@ export function cfgOptions(o) {
   }
   return out;
 }
+
+// "anthropic/Claude Opus 4.7" → "Claude Opus 4.7" (the provider is shown as a group / elsewhere)
+export function displayName(name) { return String(name || '').replace(/^[\w.-]+\//, ''); }

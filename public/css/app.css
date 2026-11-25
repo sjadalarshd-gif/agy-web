@@ -424,3 +424,5 @@ pre.block { background: var(--bg-deep); border: 1px solid var(--border); border-
 .menu { max-height: min(70vh, 520px); overflow-y: auto; }
 .connect-dialog { max-width: 440px; }
 .home .composer-bar .pills { flex-wrap: wrap; overflow: visible; }
+.connect-termux { border-top: 1px solid var(--border); padding-top: 10px; margin-top: 4px; display: flex; flex-direction: column; gap: 6px; }
+.connect-termux code { background: var(--bg-deep); padding: 1px 6px; border-radius: 5px; direction: ltr; }

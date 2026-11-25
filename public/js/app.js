@@ -5,6 +5,7 @@ import { state, on, emit, setPref, applyPrefs, activeSession, allProjects, agent
 import { register, installShortcuts, run as runCmd } from './keys.js';
 import { openPalette, openSettings, openProjectDialog, openModelPicker, openFileFinder, openShortcuts, confirmDialog, promptDialog, menu, picker, openConnectDialog, agentBadge } from './dialogs.js';
 import { haptic, keepAwake, notify, onBackButton } from './native.js';
+import { connectWith } from './dialogs.js';
 import { sessionView, currentView } from './session.js';
 import { mountPanel, renderPanel, openFile, newTerminal } from './panels.js';
 
@@ -119,7 +120,7 @@ function attention({ id, kind, text }) {
   if (p.desktop && p.notify[key] && document.visibilityState !== 'visible') {
     const meta = state.sessions.find(s => s.id === id);
     const who = meta ? agentInfo(meta.agent).name : 'agy';
-    notify(kind === 'permission' ? `${who}: ${t('perm.title')}` : kind === 'error' ? `${who} error` : who, (meta ? meta.title + ' — ' : '') + text, () => openSession(id));
+    notify(kind === 'permission' ? `${who}: ${t('perm.title')}` : kind === 'error' ? `${who} error` : who, (meta ? meta.title + ' — ' : '') + text, () => openSession(id), id + ':' + kind);
   }
   if (!visibleHere && kind !== 'done') toast(`${kind === 'permission' ? t('perm.title') : 'Error'}: ${text}`, kind === 'error' ? 'error' : 'info');
   const total = state.sessions.reduce((a, s) => a + (s.permissions || 0), 0);
@@ -433,13 +434,23 @@ installShortcuts();
   buildSidebar();
   // mobile app: the UI is bundled locally, so it must first know which server to talk to
   window.addEventListener('agyweb:unauthorized', () => { if (!document.querySelector('.connect-dialog')) openConnectDialog(() => location.reload()); });
+  // Android back: close the top-most layer, else navigate back; false → the app may exit
   onBackButton(() => {
     const ov = [...document.querySelectorAll('.overlay, .lightbox, .menu')].pop();
-    if (ov) { ov.remove(); return; }
-    if (app.classList.contains('sidebar-open')) { app.classList.remove('sidebar-open'); return; }
-    if (state.panel.open) { state.panel.open = false; renderPanel(); emit('panel-changed'); return; }
-    if (location.hash && location.hash !== '#/') history.back();
+    if (ov) { if (ov.classList.contains('overlay') && ov.querySelector('.connect-dialog') && !conn.base) return false; ov.remove(); return true; }
+    if (app.classList.contains('sidebar-open')) { app.classList.remove('sidebar-open'); return true; }
+    if (state.panel.open) { state.panel.open = false; renderPanel(); emit('panel-changed'); return true; }
+    if (location.hash && location.hash !== '#/' && location.hash !== '#') { history.back(); return true; }
+    return false;
   });
+  // text shared into the app (Android share sheet) → composer
+  window.__agyShare = (text) => {
+    const v = currentView();
+    const ta = v ? v.ta : document.querySelector('.home textarea');
+    if (!ta) return;
+    ta.value = (ta.value ? ta.value + '\n\n' : '') + text;
+    ta.dispatchEvent(new Event('input')); ta.focus();
+  };
   if (isNativeApp && !conn.base) { openConnectDialog(() => location.reload()); return; }
   try {
     state.boot = await GET('/api/bootstrap');

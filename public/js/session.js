@@ -1,5 +1,5 @@
 // Session view: header, timeline (messages/parts/tools) and composer.
-import { h, icon, $, GET, POST, PATCH, DEL, q, toast, renderMarkdown, renderDiff, diffStats, fmtNum, fmtDur, relTime, basename, shortPath, copyText, download, escapeHtml, fileToBase64, fileToText, debounce, highlight, cfgOptions } from './util.js';
+import { h, icon, $, GET, POST, PATCH, DEL, q, toast, renderMarkdown, renderDiff, diffStats, fmtNum, fmtDur, relTime, basename, shortPath, copyText, download, escapeHtml, fileToBase64, fileToText, debounce, highlight, cfgOptions, displayName } from './util.js';
 import { t, getLang } from './i18n.js';
 import { state, emit, on, setPref, agentInfo } from './store.js';
 import { menu, openModelPicker, openConfigPicker, confirmDialog, promptDialog, lightbox, modal, agentBadge } from './dialogs.js';
@@ -28,7 +28,7 @@ const TOOL_NAMES = {
 };
 
 const cfgBy = (s, cat) => (s.configOptions || []).find(o => (o.category === cat || o.id === cat) && (!o.type || o.type === 'select'));
-const cfgName = o => { const c = cfgOptions(o).find(x => x.value === o.currentValue); return c ? c.name : String(o.currentValue || ''); };
+const cfgName = o => { const c = cfgOptions(o).find(x => x.value === o.currentValue); return displayName(c ? c.name : String(o.currentValue || '')); };
 const KIND_ICON = { execute: 'terminal', edit: 'edit', read: 'file', search: 'search', fetch: 'globe', think: 'brain', delete: 'trash', move: 'file', other: 'tool' };
 const META_RE = /x_meta|x_turn|x_permission|x_queue|config_option|current_mode|usage|available_commands|session_info|tool_call|x_user_prompt/;
 

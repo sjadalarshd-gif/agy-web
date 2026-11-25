@@ -69,10 +69,16 @@ Agents, extensions and defaults are managed in the UI and persisted in `$AGY_WEB
 
 See **[docs/DEPLOY.md](docs/DEPLOY.md)** — Docker / Compose, systemd, reverse proxy (Caddy/nginx) with HTTPS, Termux:Boot, security checklist.
 
-## Mobile app
+## Android app
 
-The UI is origin-independent and ready to be wrapped as a native app — see **[docs/MOBILE.md](docs/MOBILE.md)**
-(`npm run build:web` produces the self-contained `dist/` bundle; device features go through `public/js/native.js`).
+A native **Kotlin** app lives in [`android/`](android) — see **[docs/MOBILE.md](docs/MOBILE.md)**.
+It bundles the UI, connects to any agy-web server (or starts the one in Termux on the same phone), and adds
+notifications, haptics, keep-awake, share-to-agent, save-as export and back-button navigation.
+
+```bash
+cd android && bash ./gradlew assembleRelease
+agy-web app        # in Termux: start the server and open the app already signed in
+```
 
 ## Architecture
 
