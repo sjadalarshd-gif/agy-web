@@ -403,3 +403,24 @@ pre.block { background: var(--bg-deep); border: 1px solid var(--border); border-
 .preview-body { flex: 1; min-height: 0; display: flex; background: #fff; }
 .preview-frame { flex: 1; width: 100%; border: 0; background: #fff; }
 .code-head > span:last-child { display: inline-flex; gap: 2px; }
+
+/* ---------- multi-agent ---------- */
+.agent-badge { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 7px; color: #fff; font-size: 11.5px; font-weight: 800; flex: none; text-shadow: 0 1px 1px rgba(0,0,0,.25); }
+.agent-badge.sm { width: 16px; height: 16px; border-radius: 5px; font-size: 9.5px; }
+.agent-tag { display: inline-flex; align-items: center; gap: 4px; flex: none; color: var(--muted); }
+.agent-filter { display: flex; gap: 4px; padding: 0 12px 8px; overflow-x: auto; scrollbar-width: none; flex: none; }
+.agent-filter::-webkit-scrollbar { display: none; }
+.chip-btn { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); font-size: 12px; white-space: nowrap; flex: none; }
+.chip-btn:hover { color: var(--text); background: var(--hover); }
+.chip-btn.on { color: var(--text); border-color: var(--accent); background: var(--accent-soft); }
+.agent-card { border: 1px solid var(--border); border-radius: 12px; padding: 12px; margin-bottom: 8px; background: var(--raised); }
+.agent-card.off { opacity: .75; background: transparent; }
+.agent-hint { margin-top: 8px; font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.agent-hint code { background: var(--bg-deep); border: 1px solid var(--border); padding: 1px 6px; border-radius: 5px; font-size: 11.5px; direction: ltr; }
+.ext-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; }
+.ext-card { border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.ext-card.on { border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); background: var(--accent-soft); }
+.pill.xs { height: 20px; font-size: 11px; padding: 0 7px; }
+.menu { max-height: min(70vh, 520px); overflow-y: auto; }
+.connect-dialog { max-width: 440px; }
+.home .composer-bar .pills { flex-wrap: wrap; overflow: visible; }

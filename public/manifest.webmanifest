@@ -1,12 +1,22 @@
 {
+  "id": "/",
   "name": "agy web",
   "short_name": "agy",
-  "description": "Antigravity CLI in your browser",
+  "description": "Every coding agent, one interface — Antigravity, OpenCode, Gemini CLI, Claude Code, Codex and more",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
+  "orientation": "any",
   "background_color": "#07080b",
   "theme_color": "#07080b",
+  "categories": ["developer", "productivity", "utilities"],
   "icons": [
-    { "src": "/icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+    { "src": "/icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "New session", "url": "/#/", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] }
   ]
 }

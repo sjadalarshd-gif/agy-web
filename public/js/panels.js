@@ -1,5 +1,5 @@
 // Right-hand panel: Review (session + git changes), Files (tree + viewer), Terminal (xterm over WebSocket).
-import { h, icon, GET, POST, PUT, DEL, q, toast, renderDiff, diffStats, basename, shortPath, langOf, highlight, fmtSize, copyText, escapeHtml } from './util.js';
+import { h, icon, GET, POST, PUT, DEL, q, toast, renderDiff, diffStats, basename, shortPath, langOf, highlight, fmtSize, copyText, escapeHtml, apiUrl, wsUrl } from './util.js';
 import { t } from './i18n.js';
 import { state, emit, on, activeSession, setPref } from './store.js';
 import { confirmDialog, openFileFinder } from './dialogs.js';
@@ -191,10 +191,10 @@ async function drawViewer(viewer, split) {
   head.append(h('span.faint', fmtSize(r.size)),
     h('button.icon-btn.sm', { title: t('files.addContext'), on: { click: () => { const v = currentView(); if (v) { v.insertMention(rel); if (innerWidth <= 900) { state.panel.open = false; renderPanel(); emit('panel-changed'); } } } } }, icon('at', 14)),
     h('button.icon-btn.sm', { title: t('common.copy') + ' path', on: { click: () => copyText(path).then(() => toast(t('common.copied'), 'success')) } }, icon('copy', 14)),
-    h('a.icon-btn.sm', { title: 'Raw', href: '/api/fs/raw?' + q({ path }), target: '_blank' }, icon('external', 14)));
+    h('a.icon-btn.sm', { title: 'Raw', href: apiUrl('/api/fs/raw?' + q({ path })), target: '_blank' }, icon('external', 14)));
   content.innerHTML = '';
-  if (r.kind === 'image') { content.replaceWith(h('div.img-view', h('img', { src: '/api/fs/raw?' + q({ path }) }))); return; }
-  if (r.kind !== 'text') { content.appendChild(h('div.empty-state', icon('file', 28), r.kind === 'large' ? `File too large to preview (${fmtSize(r.size)})` : 'Binary file', h('a.btn.sm', { href: '/api/fs/raw?' + q({ path }), target: '_blank' }, 'Open raw'))); return; }
+  if (r.kind === 'image') { content.replaceWith(h('div.img-view', h('img', { src: apiUrl('/api/fs/raw?' + q({ path })) }))); return; }
+  if (r.kind !== 'text') { content.appendChild(h('div.empty-state', icon('file', 28), r.kind === 'large' ? `File too large to preview (${fmtSize(r.size)})` : 'Binary file', h('a.btn.sm', { href: apiUrl('/api/fs/raw?' + q({ path })), target: '_blank' }, 'Open raw'))); return; }
   const editBtn = h('button.icon-btn.sm', { title: t('common.edit'), on: { click: () => { files.editing = !files.editing; renderBody(); } } }, icon(files.editing ? 'eye' : 'edit', 14));
   head.appendChild(editBtn);
   if (files.editing) {
@@ -283,8 +283,7 @@ function ensureXterm(id) {
   tm.loadAddon(fit);
   try { tm.loadAddon(new window.WebLinksAddon.WebLinksAddon()); } catch (_) {}
   tm.open(el);
-  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const ws = new WebSocket(`${proto}//${location.host}/api/terminals/${encodeURIComponent(id)}`);
+  const ws = new WebSocket(wsUrl(`/api/terminals/${encodeURIComponent(id)}`));
   ws.onmessage = ev => tm.write(typeof ev.data === 'string' ? ev.data : new Uint8Array(ev.data));
   ws.onclose = () => tm.write('\r\n\x1b[90m[disconnected]\x1b[0m\r\n');
   tm.onData(d => { if (ws.readyState === 1) ws.send(d); });

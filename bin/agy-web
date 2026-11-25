@@ -1,4 +1,4 @@
-#!/data/data/com.termux/files/usr/bin/bash
+#!/usr/bin/env bash
 # agy-web launcher: agy-web [start|stop|restart|status|open|logs|password] [server flags...]
 DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 DATA="$HOME/.local/share/agy-web"; mkdir -p "$DATA"

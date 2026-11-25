@@ -9,6 +9,9 @@ class AcpClient extends EventEmitter {
     this.bin = opts.bin || 'agy';
     this.args = opts.args || ['acp'];
     this.cwd = opts.cwd || process.env.HOME;
+    this.extraEnv = opts.env || {};
+    this.clientName = opts.clientName || 'agy-web';
+    this.clientVersion = opts.clientVersion || '1.0.0';
     this.proc = null;
     this.nextId = 1;
     this.pending = new Map();
@@ -28,6 +31,7 @@ class AcpClient extends EventEmitter {
       const env = Object.assign({}, process.env);
       // never inherit an outer agent's language-server wiring
       for (const k of Object.keys(env)) if (k.startsWith('ANTIGRAVITY_')) delete env[k];
+      Object.assign(env, this.extraEnv);
       const p = spawn(this.bin, this.args, { cwd: this.cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
       this.proc = p;
       let buf = '';
@@ -43,7 +47,7 @@ class AcpClient extends EventEmitter {
       });
       p.stderr.setEncoding('utf8');
       p.stderr.on('data', d => { this.stderrTail = (this.stderrTail + d).slice(-4000); this.emit('stderr', d); });
-      p.on('error', err => { this.status = 'error'; this.emit('status', this.status, String(err)); reject(err); });
+      p.on('error', err => { this.status = 'error'; this.proc = null; this.ready = null; this.emit('status', this.status, String(err)); reject(err); });
       p.on('exit', (code, sig) => {
         const wasReady = this.status === 'ready';
         this.status = 'stopped';
@@ -55,6 +59,9 @@ class AcpClient extends EventEmitter {
         this.emit('status', this.status);
         if (!this.stopping) {
           this.restarts++;
+          // An agent that keeps dying before it is ready (not installed properly, not logged in…)
+          // is left in "error" after a few attempts instead of respawning forever.
+          if (!wasReady && this.restarts > 5) { this.status = 'error'; this.emit('status', this.status, this.stderrTail.slice(-600)); return; }
           const delay = Math.min(30000, 1000 * Math.pow(2, Math.min(this.restarts, 5)));
           setTimeout(() => { if (!this.proc && !this.stopping) this.start().catch(() => {}); }, wasReady ? 500 : delay);
         }
@@ -62,7 +69,7 @@ class AcpClient extends EventEmitter {
       this.request('initialize', {
         protocolVersion: 1,
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-        clientInfo: { name: 'agy-web', title: 'agy web', version: '1.0.0' },
+        clientInfo: { name: this.clientName, title: 'agy web', version: this.clientVersion },
       }, 120000).then(res => {
         this.initResult = res;
         this.status = 'ready';
@@ -83,6 +90,7 @@ class AcpClient extends EventEmitter {
 
   restart() {
     this.stopping = false;
+    this.restarts = 0;
     if (this.proc) { try { this.proc.kill(); } catch (_) {} }
     else this.start().catch(() => {});
   }

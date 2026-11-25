@@ -1,0 +1,9 @@
+# Caddy reverse proxy with automatic HTTPS:  caddy run --config deploy/Caddyfile
+# Start agy-web with:  agy-web serve --hostname 127.0.0.1 --trust-proxy
+agy.example.com {
+	encode gzip
+	reverse_proxy 127.0.0.1:4097 {
+		# Server-Sent Events: stream immediately
+		flush_interval -1
+	}
+}

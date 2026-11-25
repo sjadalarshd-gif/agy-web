@@ -1,0 +1,20 @@
+# systemd user service for agy-web
+#   mkdir -p ~/.config/systemd/user && cp deploy/agy-web.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now agy-web
+#   loginctl enable-linger $USER     # keep it running after logout
+[Unit]
+Description=agy-web — web UI for ACP coding agents
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h
+# Adjust the path to where agy-web is installed (npm i -g → $(npm root -g)/agy-web)
+ExecStart=/usr/bin/env node %h/agy-web/server/index.js --hostname 127.0.0.1 --port 4097
+Environment=NODE_ENV=production
+# Environment=AGY_WEB_TRUST_PROXY=1
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

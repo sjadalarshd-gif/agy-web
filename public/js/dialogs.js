@@ -1,8 +1,9 @@
 // Dialogs: modal, confirm, prompt, context menu, lightbox, command palette,
 // model picker, project opener, file finder, settings, shortcuts.
-import { h, icon, $, GET, POST, PATCH, q, toast, basename, shortPath, hashColor, debounce, copyText } from './util.js';
+import { h, icon, $, GET, POST, PATCH, DEL, q, toast, basename, shortPath, hashColor, debounce, copyText, cfgOptions, conn, setConnection, isNativeApp, apiUrl } from './util.js';
 import { t, LANGS, getLang } from './i18n.js';
-import { state, setPref, emit, allProjects } from './store.js';
+import { state, setPref, emit, allProjects, agentInfo, usableAgents, defaultAgentId } from './store.js';
+import { requestNotifyPermission } from './native.js';
 import { THEMES } from './themes.js';
 import { commands, keysFor, prettyKeys, setKeys, resetKeys, eventToKeys, run } from './keys.js';
 
@@ -128,12 +129,63 @@ export function openModelPicker(session, onPick) {
   const models = (session && session.models && session.models.availableModels) || [];
   const cur = session && session.models && session.models.currentModelId;
   const fam = m => m.name.replace(/\s*\((Low|Medium|High|XHigh)\)\s*$/i, '');
-  const items = models.map(m => ({ label: m.name, hint: m.modelId, group: /claude/i.test(m.modelId) ? 'Anthropic' : /gpt/i.test(m.modelId) ? 'OpenAI' : 'Google', id: m.modelId, family: fam(m) }));
+  const items = models.map(m => ({ label: m.name, hint: m.modelId, group: vendorOf(m.modelId), id: m.modelId, family: fam(m) }));
   picker({
     placeholder: t('model.search'), items, groups: true,
     render: (it) => h('div.pal-item', icon(it.id === cur ? 'check' : 'cpu', 16), h('span.lbl', it.label), h('span.hint.mono', it.id)),
     onPick: it => onPick(it.id),
   });
+}
+
+function vendorOf(id) {
+  id = String(id || '');
+  if (id.includes('/')) return id.split('/')[0];
+  if (/\((\w[\w-]*)\)$/.test(id)) return id.match(/\((\w[\w-]*)\)$/)[1];
+  return /claude|anthropic/i.test(id) ? 'Anthropic' : /gpt|o\d|openai|codex/i.test(id) ? 'OpenAI' : /gemini|google/i.test(id) ? 'Google' : /qwen/i.test(id) ? 'Qwen' : /deepseek/i.test(id) ? 'DeepSeek' : /glm|zhipu/i.test(id) ? 'Zhipu' : /kimi|moonshot/i.test(id) ? 'Moonshot' : /llama|meta/i.test(id) ? 'Meta' : /mistral|codestral/i.test(id) ? 'Mistral' : 'Other';
+}
+
+// ---------- generic config-option picker (models from any provider, providers, …) ----------
+export function openConfigPicker(opt, onPick, { title } = {}) {
+  const cur = opt.currentValue;
+  const items = cfgOptions(opt).map(o => ({ label: o.name || String(o.value), hint: o.value !== o.name ? String(o.value) : '', id: o.value, group: o.group || vendorOf(o.value), keywords: (o.description || '') + ' ' + o.value }));
+  const big = items.length > 12;
+  picker({
+    placeholder: (title || opt.name || t('model.choose')) + ` (${items.length})`, items, groups: big,
+    render: it => h('div.pal-item', icon(it.id === cur ? 'check' : 'cpu', 16), h('span.lbl', it.label), it.hint ? h('span.hint.mono', it.hint) : null),
+    onPick: it => onPick(it.id),
+  });
+}
+
+// small colored badge for an agent
+export function agentBadge(a, small) {
+  a = a || {};
+  return h('span.agent-badge' + (small ? '.sm' : ''), { title: a.name || a.id, style: { background: a.color || '#94a3b8' } }, (a.name || a.id || '?')[0].toUpperCase());
+}
+
+// ---------- connect to a server (mobile app / remote server) ----------
+export function openConnectDialog(onConnected) {
+  const urlIn = h('input.input.mono', { value: conn.base || 'http://192.168.1.10:4097', placeholder: 'https://my-server:4097', inputmode: 'url', autocapitalize: 'off', spellcheck: false });
+  const pwIn = h('input.input', { type: 'password', placeholder: t('connect.password'), autocomplete: 'current-password' });
+  const err = h('div.msg-error.hidden');
+  const go = async () => {
+    err.classList.add('hidden');
+    const base = urlIn.value.trim().replace(/\/+$/, '');
+    if (!/^https?:\/\//.test(base)) { err.textContent = t('connect.badUrl'); err.classList.remove('hidden'); return; }
+    try {
+      const r = await fetch(base + '/api/auth/token', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: pwIn.value }) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || r.statusText);
+      setConnection(base, d.token);
+      m.close(); onConnected && onConnected();
+    } catch (e) { err.textContent = `${t('connect.failed')}: ${e.message}`; err.classList.remove('hidden'); }
+  };
+  pwIn.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+  const m = modal({
+    title: t('connect.title'), cls: 'connect-dialog',
+    body: h('div.dialog-body.col', h('div.muted', t('connect.desc')), h('label.col', { style: { gap: '4px' } }, h('span.faint', t('connect.url')), urlIn), h('label.col', { style: { gap: '4px' } }, h('span.faint', t('connect.password')), pwIn), err),
+    foot: [conn.base ? h('button.btn', { on: { click: () => { setConnection('', ''); location.reload(); } } }, t('connect.disconnect')) : null, h('button.btn.primary', { on: { click: go } }, t('connect.go'))],
+  });
+  setTimeout(() => (conn.base ? pwIn : urlIn).focus(), 30);
 }
 
 // ---------- project / directory chooser ----------
@@ -200,7 +252,7 @@ export function openSettings(page = 'general') {
   const body = h('div.settings-page');
   const pages = [
     ['general', 'settings', t('settings.general')], ['appearance', 'sun', t('settings.appearance')], ['notifications', 'bell', t('settings.notifications')],
-    ['shortcuts', 'keyboard', t('settings.shortcuts')], ['agent', 'sparkles', t('settings.agent')], ['extensions', 'plug', t('settings.extensions')],
+    ['shortcuts', 'keyboard', t('settings.shortcuts')], ['agents', 'sparkles', t('settings.agents')], ['agent', 'cpu', t('settings.agent')], ['extensions', 'plug', t('settings.extensions')],
     ['server', 'cpu', t('settings.server')], ['about', 'info', t('settings.about')],
   ];
   const show = (id) => {
@@ -252,7 +304,7 @@ const PAGES = {
     const setS = (k, v) => setPref('sound', Object.assign({}, state.prefs.sound, { [k]: v }));
     el.append(h('h2', t('settings.notifications')),
       settingRow(t('settings.desktop'), 'Browser notifications when this tab is in the background', sw(p.desktop, async v => {
-        if (v && 'Notification' in window && Notification.permission !== 'granted') { const r = await Notification.requestPermission(); if (r !== 'granted') { toast('Notification permission denied', 'error'); v = false; } }
+        if (v && !(await requestNotifyPermission())) { toast('Notification permission denied', 'error'); v = false; }
         setPref('desktop', v);
       })),
       h('div.section-title', { style: { marginTop: '18px' } }, t('settings.desktop')),
@@ -300,74 +352,211 @@ const PAGES = {
     };
     draw();
   },
+  agents(el) {
+    const draw = async () => {
+      let list = state.agents;
+      try { list = state.agents = await GET('/api/agents'); } catch (_) {}
+      el.innerHTML = '';
+      el.append(h('h2', t('settings.agents')), h('p.muted', { style: { marginTop: 0 } }, t('agents.desc')));
+      const def = defaultAgentId();
+      for (const a of list) {
+        const st = !a.installed ? ['err', t('agents.notInstalled')] : !a.enabled ? ['', t('agents.disabled')] : a.status === 'ready' ? ['ok', 'ready'] : a.status === 'starting' ? ['warn', 'starting'] : ['err', a.status];
+        const patch = async (body) => { try { await PATCH('/api/agents/' + a.id, body); } catch (e) { toast(e.message, 'error'); } draw(); emit('agents'); };
+        const card = h('div.agent-card' + (a.enabled && a.installed ? '' : '.off'),
+          h('div.row', agentBadge(a), h('div.grow', h('div.row', { style: { gap: '6px' } }, h('b', a.name), a.id === def && a.enabled ? h('span.pill.on', { style: { height: '20px', fontSize: '11px' } }, t('agents.default')) : null, h('span.faint', { style: { fontSize: '12px' } }, a.vendor)),
+            h('div.faint.mono', { style: { fontSize: '11.5px' } }, [a.command].concat(a.args || []).join(' ') + (a.agentInfo ? ` · ${a.agentInfo.name} ${a.agentInfo.version || ''}` : ''))),
+            h('span.row', { style: { gap: '6px', fontSize: '12px' } }, st[0] ? h('span.dot.' + st[0]) : null, st[1]),
+            a.installed ? sw(a.enabled, v => patch({ enabled: v })) : null),
+          !a.installed ? h('div.agent-hint', icon('download', 13), ' ', t('agents.install'), ' ', h('code', a.install || '?'), h('button.icon-btn.sm', { title: t('common.copy'), on: { click: () => copyText(a.install).then(() => toast(t('common.copied'), 'success')) } }, icon('copy', 12))) : null,
+          a.installed && a.enabled ? h('div.row', { style: { gap: '6px', flexWrap: 'wrap', marginTop: '8px' } },
+            a.id !== def ? h('button.btn.sm', { on: { click: () => { setPref('defaultAgent', a.id); patch({ default: true }); } } }, icon('check', 13), t('agents.makeDefault')) : null,
+            h('button.btn.sm', { on: { click: async () => { await POST(`/api/agents/${a.id}/restart`); toast(`${a.name}: ${t('common.restart')}…`); setTimeout(draw, 1500); } } }, icon('refresh', 13), a.status === 'stopped' ? t('agents.start') : t('common.restart')),
+            a.auth ? h('button.btn.sm', { title: t('agents.loginHint'), on: { click: () => copyText(a.auth).then(() => toast(`${t('common.copied')}: ${a.auth} — ${t('agents.runInTerminal')}`, 'success', 5000)) } }, icon('terminal', 13), t('agents.login')) : null,
+            h('button.btn.sm', { on: { click: () => editAgent(a, draw) } }, icon('edit', 13), t('common.edit')),
+            a.custom ? h('button.btn.sm.danger', { on: { click: async () => { if (await confirmDialog(t('agents.removeConfirm'), { danger: true })) { await DEL('/api/agents/' + a.id); draw(); } } } }, icon('trash', 13)) : null) : null,
+          a.error ? h('pre.block', { style: { marginTop: '8px', maxHeight: '120px' } }, a.error) : null,
+          a.status === 'error' && a.authMethods && a.authMethods.length ? h('div.agent-hint', icon('info', 13), ' ', a.authMethods.map(m => m.description || m.name).join(' · ')) : null);
+        el.appendChild(card);
+      }
+      el.appendChild(h('div', { style: { marginTop: '14px' } }, h('button.btn', { on: { click: () => editAgent(null, draw) } }, icon('plus', 14), t('agents.addCustom'))));
+    };
+    draw();
+  },
   agent(el) {
     const p = state.prefs;
-    const s = [...state.data.values()].find(x => x.models);
-    const models = (s && s.models.availableModels) || [];
-    const modes = (s && s.modes && s.modes.availableModes) || [{ id: 'default', name: 'Default' }, { id: 'accept-edits', name: 'Accept edits' }, { id: 'auto', name: 'Auto' }, { id: 'plan', name: 'Plan' }];
+    const agentsList = usableAgents();
+    let aid = defaultAgentId();
+    const body = h('div');
+    const drawFor = () => {
+      body.innerHTML = '';
+      const s = [...state.data.values()].find(x => (x.agent || 'agy') === aid && (x.models || (x.configOptions || []).length));
+      const d = (state.prefs.agentDefaults || {})[aid] || {};
+      const setD = (k, v) => setPref('agentDefaults', Object.assign({}, state.prefs.agentDefaults, { [aid]: Object.assign({}, d, { [k]: v }) }));
+      const modelCfg = s && (s.configOptions || []).find(o => o.category === 'model' || o.id === 'model');
+      const models = modelCfg ? cfgOptions(modelCfg).map(o => ({ value: o.value, label: o.name })) : ((s && s.models && s.models.availableModels) || []).map(m => ({ value: m.modelId, label: m.name }));
+      const modeCfg = s && (s.configOptions || []).find(o => o.category === 'mode' || o.id === 'mode');
+      const modes = s && s.modes && s.modes.availableModes ? s.modes.availableModes.map(m => ({ value: m.id, label: m.name })) : modeCfg ? cfgOptions(modeCfg).map(o => ({ value: o.value, label: o.name })) : [];
+      body.append(
+        settingRow(t('settings.defaultModel'), models.length ? '' : t('agents.openOnce'), sel([{ value: '', label: t('common.default') }].concat(models), d.model || '', v => setD('model', v))),
+        settingRow(t('settings.defaultMode'), modes.length ? '' : t('agents.openOnce'), sel([{ value: '', label: t('common.default') }].concat(modes), d.mode || '', v => setD('mode', v))));
+      if (s && s.tier) body.append(settingRow('Plan', '', h('span.pill.on', s.tier.name || s.tier.id)));
+    };
     el.append(h('h2', t('settings.agent')),
-      settingRow(t('settings.defaultModel'), models.length ? '' : 'Open any session once to load the model list', sel([{ value: '', label: t('common.default') }].concat(models.map(m => ({ value: m.modelId, label: m.name }))), p.defaultModel, v => setPref('defaultModel', v))),
-      settingRow(t('settings.defaultMode'), '', sel([{ value: '', label: t('common.default') }].concat(modes.map(m => ({ value: m.id, label: m.name }))), p.defaultMode, v => setPref('defaultMode', v))),
-      settingRow(t('settings.autoApprove'), 'Like `agy --dangerously-skip-permissions` — use with care', sw(!!(state.boot && state.boot.settings && state.boot.settings.autoApprove), async v => { await PATCH('/api/settings', { autoApprove: v }); state.boot.settings.autoApprove = v; })),
-    );
-    if (s && s.tier) el.append(settingRow('Plan', '', h('span.pill.on', s.tier.name || s.tier.id)));
+      settingRow(t('agents.defaultAgent'), t('agents.defaultAgentDesc'), sel(agentsList.map(a => ({ value: a.id, label: a.name })), p.defaultAgent || defaultAgentId(), v => { setPref('defaultAgent', v); PATCH('/api/agents/' + v, { default: true }).catch(() => {}); })),
+      h('div.section-title', { style: { marginTop: '18px' } }, t('agents.perAgent')),
+      settingRow(t('agents.agent'), '', sel(agentsList.map(a => ({ value: a.id, label: a.name })), aid, v => { aid = v; drawFor(); })),
+      body,
+      h('div.section-title', { style: { marginTop: '18px' } }, t('perm.title')),
+      settingRow(t('settings.autoApprove'), t('agents.autoApproveDesc'), sw(!!(state.boot && state.boot.settings && state.boot.settings.autoApprove), async v => { await PATCH('/api/settings', { autoApprove: v }); state.boot.settings.autoApprove = v; })));
+    drawFor();
   },
   async extensions(el) {
     el.append(h('h2', t('settings.extensions')), h('div.muted', t('common.loading')));
-    const info = await GET('/api/info').catch(e => ({ error: e.message }));
-    el.innerHTML = '';
-    el.append(h('h2', t('settings.extensions')));
-    // MCP
-    const mcpOut = h('pre.block', info.mcp || '');
-    const mcpCmd = h('input.input.mono', { placeholder: 'add my-server npx -y @scope/server   |   remove my-server   |   enable x' });
-    el.append(h('div.section-title', 'MCP servers'), mcpOut,
-      h('div.row', { style: { marginTop: '8px' } }, mcpCmd, h('button.btn', { on: { click: async () => {
-        const args = mcpCmd.value.trim().match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) || [];
-        if (!args.length) return;
-        const r = await POST('/api/agy/mcp', { args: args.map(a => a.replace(/^["']|["']$/g, '')) }).catch(e => ({ output: e.message }));
-        toast(r.code ? 'agy mcp failed' : 'Done', r.code ? 'error' : 'success');
-        const i2 = await GET('/api/info?force=1'); mcpOut.textContent = (r.output || '') + '\n\n' + i2.mcp;
-      } } }, 'agy mcp')));
-    // Plugins
-    const plOut = h('pre.block', info.plugins || '');
-    const plCmd = h('input.input.mono', { placeholder: 'install <source>   |   uninstall <name>   |   enable <name>' });
-    el.append(h('div.section-title', { style: { marginTop: '18px' } }, 'Plugins'), plOut,
-      h('div.row', { style: { marginTop: '8px' } }, plCmd, h('button.btn', { on: { click: async () => {
-        const args = plCmd.value.trim().split(/\s+/).filter(Boolean); if (!args.length) return;
-        const r = await POST('/api/agy/plugin', { args }).catch(e => ({ output: e.message }));
-        plOut.textContent = r.output || '';
-      } } }, 'agy plugin')));
-    // Skills
-    el.append(h('div.section-title', { style: { marginTop: '18px' } }, `Skills (${(info.skills || []).length})`),
-      h('div.list-rows', (info.skills || []).map(sk => h('div.list-row', { style: { cursor: 'default', alignItems: 'flex-start' } }, icon('sparkles', 15),
-        h('div.grow', h('div', h('b.mono', sk.name), ' ', h('span.pill', { style: { height: '20px', fontSize: '11px' } }, sk.scope)), h('div.muted', { style: { fontSize: '12px', marginTop: '3px' } }, sk.description))))));
+    const draw = async () => {
+      const list = await GET('/api/extensions').catch(() => []);
+      el.innerHTML = '';
+      el.append(h('h2', t('settings.extensions')), h('p.muted', { style: { marginTop: 0 } }, t('ext.desc')));
+      const grid = h('div.ext-grid');
+      for (const x of list) {
+        const needs = (x.secrets || []).filter(s => !s.optional && !s.set);
+        const toggle = sw(x.enabled, async v => {
+          if (v && needs.length) { const ok = await askSecrets(x); if (!ok) { draw(); return; } }
+          try { await PATCH('/api/extensions/' + x.id, { enabled: v }); toast(v ? t('ext.enabledToast') : t('ext.disabledToast'), 'success'); } catch (e) { toast(e.message, 'error'); }
+          draw();
+        });
+        grid.appendChild(h('div.ext-card' + (x.enabled ? '.on' : ''),
+          h('div.row', icon(x.transport === 'stdio' ? 'terminal' : 'globe', 15), h('b.grow', x.name), toggle),
+          h('div.muted', { style: { fontSize: '12.5px' } }, x.desc),
+          h('div.row', { style: { gap: '4px', flexWrap: 'wrap' } }, h('span.pill.xs', x.transport), (x.tags || []).map(tg => h('span.pill.xs', tg)), x.requires ? h('span.pill.xs.warn', 'needs ' + x.requires) : null,
+            (x.secrets || []).length ? h('button.btn.sm.ghost', { on: { click: () => askSecrets(x).then(draw) } }, icon('shield', 12), (x.secrets || []).every(s => s.set || s.optional) ? t('ext.keys') : t('ext.addKey')) : null,
+            x.custom ? h('button.icon-btn.sm', { title: t('common.delete'), on: { click: async () => { await DEL('/api/extensions/' + x.id); draw(); } } }, icon('trash', 12)) : null)));
+      }
+      el.append(grid, h('div', { style: { marginTop: '10px' } }, h('button.btn', { on: { click: () => addExtension(draw) } }, icon('plus', 14), t('ext.addCustom'))),
+        h('p.faint', { style: { fontSize: '12px' } }, t('ext.note')));
+      // native configuration of each agent
+      el.append(h('div.section-title', { style: { marginTop: '22px' } }, t('ext.native')));
+      for (const a of usableAgents()) {
+        const out = h('pre.block', t('common.loading'));
+        el.append(h('div.row', { style: { marginTop: '10px' } }, agentBadge(a, true), h('b', a.name)), out);
+        GET(`/api/agents/${a.id}/mcp`).then(r => { out.textContent = r.output || t('ext.noNative'); }).catch(e => { out.textContent = e.message; });
+      }
+      // agy-specific: plugins + skills management
+      const info = await GET('/api/info').catch(() => ({}));
+      if (info.hasAgy) {
+        const mcpCmd = h('input.input.mono', { placeholder: 'add my-server npx -y @scope/server   |   remove my-server' });
+        const mcpOut = h('pre.block.hidden');
+        el.append(h('div.section-title', { style: { marginTop: '18px' } }, 'Antigravity · agy mcp'), mcpOut,
+          h('div.row', { style: { marginTop: '8px' } }, mcpCmd, h('button.btn', { on: { click: async () => {
+            const args = mcpCmd.value.trim().match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) || [];
+            if (!args.length) return;
+            const r = await POST('/api/agy/mcp', { args: args.map(a => a.replace(/^["']|["']$/g, '')) }).catch(e => ({ output: e.message }));
+            mcpOut.classList.remove('hidden'); mcpOut.textContent = r.output || '';
+          } } }, 'agy mcp')));
+        const plOut = h('pre.block', info.plugins || '');
+        const plCmd = h('input.input.mono', { placeholder: 'install <source>   |   uninstall <name>   |   enable <name>' });
+        el.append(h('div.section-title', { style: { marginTop: '18px' } }, 'Antigravity · plugins'), plOut,
+          h('div.row', { style: { marginTop: '8px' } }, plCmd, h('button.btn', { on: { click: async () => {
+            const args = plCmd.value.trim().split(/\s+/).filter(Boolean); if (!args.length) return;
+            const r = await POST('/api/agy/plugin', { args }).catch(e => ({ output: e.message }));
+            plOut.textContent = r.output || '';
+          } } }, 'agy plugin')));
+        el.append(h('div.section-title', { style: { marginTop: '18px' } }, `Skills (${(info.skills || []).length})`),
+          h('div.list-rows', (info.skills || []).map(sk => h('div.list-row', { style: { cursor: 'default', alignItems: 'flex-start' } }, icon('sparkles', 15),
+            h('div.grow', h('div', h('b.mono', sk.name), ' ', h('span.pill.xs', sk.scope)), h('div.muted', { style: { fontSize: '12px', marginTop: '3px' } }, sk.description))))));
+      }
+    };
+    draw();
   },
   async server(el) {
     el.append(h('h2', t('settings.server')), h('div.muted', t('common.loading')));
     const info = await GET('/api/info?force=1').catch(e => ({ error: e.message }));
     el.innerHTML = '';
-    const a = info.acp || {};
     el.append(h('h2', t('settings.server')),
-      settingRow('agy ACP', a.agentInfo ? `${a.agentInfo.name} ${a.agentInfo.version}` : '', h('div.row', h('span.dot.' + (a.status === 'ready' ? 'ok' : a.status === 'starting' ? 'warn' : 'err')), h('span', a.status), h('button.btn.sm', { on: { click: async () => { await POST('/api/acp/restart'); toast('Restarting agy…'); } } }, icon('refresh', 13), t('common.restart')))),
-      settingRow('agy CLI', '', h('span.mono', info.agyVersion || '?')),
+      settingRow(t('connect.server'), conn.base ? t('connect.remote') : t('connect.local'), h('div.row', h('span.mono', conn.base || location.origin), (conn.base || isNativeApp) ? h('button.btn.sm', { on: { click: () => openConnectDialog(() => location.reload()) } }, icon('globe', 13), t('connect.change')) : null)),
       settingRow('agy-web', '', h('span.mono', info.version)),
-      settingRow('Address', '', h('span.mono', `http://${info.hostname}:${info.port}`)),
-      settingRow('Node.js', '', h('span.mono', info.node)),
-      settingRow('agy data', '', h('span.mono', shortPath(info.agyDir, info.home))),
-      settingRow('agy-web data', '', h('span.mono', shortPath(info.dataDir, info.home))),
-      settingRow('Session', state.boot && state.boot.auth ? 'Password protected' : 'No auth', h('a.btn.sm', { href: '/api/logout' }, icon('logout', 13), 'Log out')),
-      h('div.section-title', { style: { marginTop: '18px' } }, 'Agent capabilities'), h('pre.block', JSON.stringify(a.capabilities || {}, null, 2)),
-      h('div.section-title', { style: { marginTop: '18px' } }, 'agy settings.json'), h('pre.block', JSON.stringify(info.agySettings || {}, null, 2)),
-      a.stderr ? [h('div.section-title', { style: { marginTop: '18px' } }, 'agy stderr'), h('pre.block', a.stderr)] : null,
+      settingRow('Address', info.tls ? 'HTTPS' : 'HTTP', h('span.mono', `${info.tls ? 'https' : 'http'}://${info.hostname}:${info.port}`)),
+      settingRow('Node.js', info.platform || '', h('span.mono', info.node)),
+      settingRow('agy-web data', '', h('span.mono', shortPath(info.dataDir || '', info.home))),
+      settingRow(t('connect.session'), info.auth ? t('connect.protected') : t('connect.noAuth'), conn.base ? h('button.btn.sm', { on: { click: () => { setConnection('', ''); location.reload(); } } }, icon('logout', 13), t('connect.disconnect')) : h('a.btn.sm', { href: apiUrl('/api/logout', false) }, icon('logout', 13), t('connect.logout'))),
+      h('div.section-title', { style: { marginTop: '18px' } }, t('settings.agents')),
+      h('div.list-rows', (info.agents || []).filter(a => a.enabled && a.installed).map(a => h('div.list-row', { style: { cursor: 'default' } }, agentBadge(a, true), h('span.grow', a.name, a.agentInfo ? h('span.faint', ` · ${a.agentInfo.version || ''}`) : null), h('span.dot.' + (a.status === 'ready' ? 'ok' : a.status === 'starting' ? 'warn' : 'err')), h('span.faint', a.status),
+        h('button.btn.sm', { on: { click: async () => { const r = await GET(`/api/agents/${a.id}/log`); modal({ title: `${a.name} — stderr`, wide: true, body: h('div.dialog-body', h('pre.block', { style: { maxHeight: 'none' } }, r.stderr || '(empty)')) }); } } }, 'log')))),
+      info.hasAgy ? [settingRow('agy CLI', '', h('span.mono', info.agyVersion || '?')), h('div.section-title', { style: { marginTop: '18px' } }, 'agy settings.json'), h('pre.block', JSON.stringify(info.agySettings || {}, null, 2))] : null,
     );
   },
   about(el) {
     el.append(h('h2', t('settings.about')),
       h('div.hero', { style: { alignItems: 'flex-start', textAlign: 'start' } },
         h('div.row', h('div.logo-mark', { style: { width: '44px', height: '44px', fontSize: '20px', borderRadius: '13px' } }, 'A'), h('div', h('div', { style: { fontWeight: 700, fontSize: '18px' } }, 'agy web'), h('div.muted', t('app.tagline'))))),
-      h('p.muted', { style: { lineHeight: 1.6 } }, 'An opencode-serve style web interface for the Antigravity CLI. It drives `agy acp` (Agent Client Protocol) and adds sessions, projects, review & diffs, a file browser, terminals, a command palette, themes and notifications.'),
+      h('p.muted', { style: { lineHeight: 1.6 } }, t('about.text')),
+      h('div.row', { style: { flexWrap: 'wrap', gap: '6px' } }, state.agents.map(a => h('span.pill', agentBadge(a, true), a.name))),
       h('p.muted', 'Built with marked, DOMPurify, highlight.js, xterm.js, jsdiff and ws.'));
   },
+
 };
+
+// add / edit an agent (command, args, environment variables)
+function editAgent(a, done) {
+  const name = h('input.input', { value: a ? a.name : '', placeholder: 'My agent', disabled: !!(a && !a.custom) });
+  const cmd = h('input.input.mono', { value: a ? a.command : '', placeholder: 'my-agent-cli' });
+  const args = h('input.input.mono', { value: a ? (a.args || []).join(' ') : 'acp', placeholder: 'acp' });
+  const env = h('textarea.input.mono', { rows: 4, placeholder: 'OPENAI_API_KEY=sk-…\nOPENAI_BASE_URL=https://…', style: { height: 'auto', padding: '8px' } });
+  if (a && a.envKeys && a.envKeys.length) env.placeholder = a.envKeys.map(k => k + '=••• (saved, retype to change)').join('\n');
+  const save = async () => {
+    const body = { command: cmd.value.trim(), args: args.value.trim().split(/\s+/).filter(Boolean) };
+    if (env.value.trim()) body.env = env.value;
+    try {
+      if (a) await PATCH('/api/agents/' + a.id, body);
+      else await POST('/api/agents', Object.assign(body, { name: name.value.trim() }));
+      m.close(); done && done(); emit('agents');
+    } catch (e) { toast(e.message, 'error'); }
+  };
+  const m = modal({
+    title: a ? `${t('common.edit')} · ${a.name}` : t('agents.addCustom'),
+    body: h('div.dialog-body.col',
+      h('div.muted', t('agents.customDesc')),
+      h('label.col', { style: { gap: '4px' } }, h('span.faint', t('agents.name')), name),
+      h('label.col', { style: { gap: '4px' } }, h('span.faint', t('agents.command')), cmd),
+      h('label.col', { style: { gap: '4px' } }, h('span.faint', t('agents.args')), args),
+      h('label.col', { style: { gap: '4px' } }, h('span.faint', t('agents.env')), env)),
+    foot: [h('button.btn', { on: { click: () => m.close() } }, t('common.cancel')), h('button.btn.primary', { on: { click: save } }, t('common.save'))],
+  });
+}
+
+// ask for an extension's API keys / tokens (stored server-side, never sent back)
+function askSecrets(x) {
+  return new Promise(resolve => {
+    const inputs = (x.secrets || []).map(s => ({ s, el: h('input.input.mono', { type: 'password', placeholder: s.set ? '••••••• (saved)' : (s.optional ? t('ext.optional') : ''), autocomplete: 'off' }) }));
+    const m = modal({
+      title: x.name, onClose: () => resolve(false),
+      body: h('div.dialog-body.col', h('div.muted', t('ext.secretsDesc')), inputs.map(({ s, el }) => h('label.col', { style: { gap: '4px' } }, h('span.faint', `${s.label || s.key} (${s.key})`), el))),
+      foot: [h('button.btn', { on: { click: () => m.close() } }, t('common.cancel')), h('button.btn.primary', { on: { click: async () => {
+        const secrets = {}; for (const { s, el } of inputs) if (el.value.trim()) secrets[s.key] = el.value.trim();
+        try { await PATCH('/api/extensions/' + x.id, { secrets }); resolve(true); m.overlay.remove(); } catch (e) { toast(e.message, 'error'); }
+      } } }, t('common.save'))],
+    });
+  });
+}
+
+// add a custom MCP server (stdio command or http url)
+function addExtension(done) {
+  const name = h('input.input', { placeholder: 'my-server' });
+  const kind = sel([{ value: 'stdio', label: 'stdio (command)' }, { value: 'http', label: 'HTTP (url)' }, { value: 'sse', label: 'SSE (url)' }], 'stdio', v => { cmdRow.classList.toggle('hidden', v !== 'stdio'); urlRow.classList.toggle('hidden', v === 'stdio'); });
+  const cmd = h('input.input.mono', { placeholder: 'npx -y @scope/mcp-server --flag' });
+  const url = h('input.input.mono', { placeholder: 'https://example.com/mcp' });
+  const kv = h('textarea.input.mono', { rows: 3, placeholder: 'KEY=value  (env for stdio, headers for http)', style: { height: 'auto', padding: '8px' } });
+  const cmdRow = h('label.col', { style: { gap: '4px' } }, h('span.faint', 'Command'), cmd);
+  const urlRow = h('label.col.hidden', { style: { gap: '4px' } }, h('span.faint', 'URL'), url);
+  const m = modal({
+    title: t('ext.addCustom'),
+    body: h('div.dialog-body.col', h('label.col', { style: { gap: '4px' } }, h('span.faint', t('agents.name')), name), kind, cmdRow, urlRow, h('label.col', { style: { gap: '4px' } }, h('span.faint', 'Env / headers'), kv)),
+    foot: [h('button.btn', { on: { click: () => m.close() } }, t('common.cancel')), h('button.btn.primary', { on: { click: async () => {
+      const transport = kind.value; const parts = cmd.value.trim().split(/\s+/).filter(Boolean);
+      const body = { name: name.value.trim(), transport };
+      if (transport === 'stdio') { body.command = parts[0]; body.args = parts.slice(1); body.env = kv.value; } else { body.url = url.value.trim(); body.headers = kv.value; }
+      try { await POST('/api/extensions', body); m.close(); done && done(); } catch (e) { toast(e.message, 'error'); }
+    } } }, t('common.save'))],
+  });
+}
 
 export { copyText };

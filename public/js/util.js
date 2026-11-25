@@ -102,11 +102,38 @@ export function icon(name, size = 16, cls = '') {
 }
 
 // ---- API ----
+// `conn.base` is empty when the UI is served by the agy-web server itself (browser / PWA).
+// The mobile app (Capacitor WebView, different origin) stores the server URL + a bearer token.
+export const conn = {
+  base: (localStorage.getItem('agyweb.server') || '').replace(/\/+$/, ''),
+  token: localStorage.getItem('agyweb.token') || '',
+};
+export const isNativeApp = !!(window.Capacitor && (typeof window.Capacitor.isNativePlatform !== 'function' || window.Capacitor.isNativePlatform())) || /^(capacitor|ionic):$/.test(location.protocol);
+export function setConnection(base, token) {
+  conn.base = String(base || '').replace(/\/+$/, ''); conn.token = token || '';
+  if (conn.base) localStorage.setItem('agyweb.server', conn.base); else localStorage.removeItem('agyweb.server');
+  if (conn.token) localStorage.setItem('agyweb.token', conn.token); else localStorage.removeItem('agyweb.token');
+}
+// URL for things the browser loads itself (img src, links, EventSource): token goes in the query.
+export function apiUrl(path, withToken = true) {
+  let u = conn.base + path;
+  if (withToken && conn.token) u += (u.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(conn.token);
+  return u;
+}
+export function wsUrl(path) {
+  const base = conn.base || location.origin;
+  return base.replace(/^http/, 'ws') + path + (conn.token ? (path.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(conn.token) : '');
+}
 export async function api(method, url, body) {
   const opts = { method, headers: {} };
   if (body !== undefined) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
-  const r = await fetch(url, opts);
-  if (r.status === 401) { location.reload(); throw new Error('unauthorized'); }
+  if (conn.token) opts.headers.Authorization = 'Bearer ' + conn.token;
+  const r = await fetch(conn.base + url, opts);
+  if (r.status === 401) {
+    if (conn.base || isNativeApp) window.dispatchEvent(new CustomEvent('agyweb:unauthorized'));
+    else location.reload();
+    throw new Error('unauthorized');
+  }
   let data; const txt = await r.text();
   try { data = txt ? JSON.parse(txt) : {}; } catch (_) { data = { error: txt }; }
   if (!r.ok) throw new Error(data.error || r.statusText);
@@ -255,4 +282,14 @@ export function fileToBase64(file) {
 }
 export function fileToText(file) {
   return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result)); r.onerror = rej; r.readAsText(file); });
+}
+
+// ACP session config options may be flat ({value,name}) or grouped ({group,name,options:[…]}).
+export function cfgOptions(o) {
+  const out = [];
+  for (const x of (o && o.options) || []) {
+    if (x && Array.isArray(x.options)) for (const y of x.options) out.push(Object.assign({ group: x.name || x.group }, y));
+    else if (x) out.push(x);
+  }
+  return out;
 }

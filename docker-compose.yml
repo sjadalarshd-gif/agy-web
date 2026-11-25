@@ -1,0 +1,25 @@
+# docker compose up -d   →   http://localhost:4097   (password: AGY_WEB_PASSWORD)
+services:
+  agy-web:
+    build:
+      context: .
+      args:
+        # add more ACP agents: @google/gemini-cli @qwen-code/qwen-code @zed-industries/claude-code-acp @zed-industries/codex-acp
+        AGENTS: "opencode-ai"
+    image: agy-web:latest
+    restart: unless-stopped
+    ports:
+      - "4097:4097"
+    environment:
+      AGY_WEB_PASSWORD: ${AGY_WEB_PASSWORD:?set AGY_WEB_PASSWORD in .env}
+      # behind a reverse proxy (Caddy/nginx/Traefik) terminating HTTPS:
+      AGY_WEB_TRUST_PROXY: "1"
+      # provider keys are read by the agents themselves, e.g.:
+      # ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      # OPENAI_API_KEY: ${OPENAI_API_KEY}
+      # GEMINI_API_KEY: ${GEMINI_API_KEY}
+    volumes:
+      - agyweb-home:/home/node        # agent logins + agy-web state
+      - ./workspace:/workspace        # your projects
+volumes:
+  agyweb-home:

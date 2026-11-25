@@ -1,9 +1,10 @@
 // agy web — main entry: boot, live events, routing, sidebar, home screen, commands.
-import { h, icon, $, GET, POST, PATCH, DEL, q, toast, relTime, basename, shortPath, hashColor, debounce } from './util.js';
+import { h, icon, $, GET, POST, PATCH, DEL, q, toast, relTime, basename, shortPath, hashColor, debounce, conn, apiUrl, isNativeApp } from './util.js';
 import { t, getLang } from './i18n.js';
-import { state, on, emit, setPref, applyPrefs, activeSession, allProjects } from './store.js';
+import { state, on, emit, setPref, applyPrefs, activeSession, allProjects, agentInfo, usableAgents, defaultAgentId } from './store.js';
 import { register, installShortcuts, run as runCmd } from './keys.js';
-import { openPalette, openSettings, openProjectDialog, openModelPicker, openFileFinder, openShortcuts, confirmDialog, promptDialog, menu, picker } from './dialogs.js';
+import { openPalette, openSettings, openProjectDialog, openModelPicker, openFileFinder, openShortcuts, confirmDialog, promptDialog, menu, picker, openConnectDialog, agentBadge } from './dialogs.js';
+import { haptic, keepAwake, notify, onBackButton } from './native.js';
 import { sessionView, currentView } from './session.js';
 import { mountPanel, renderPanel, openFile, newTerminal } from './panels.js';
 
@@ -36,7 +37,7 @@ on('refresh-list', () => refreshList());
 async function loadSession(id) {
   try {
     const meta = state.sessions.find(s => s.id === id);
-    const s = await GET(`/api/sessions/${id}` + (meta ? '?' + q({ cwd: meta.cwd }) : ''));
+    const s = await GET(`/api/sessions/${id}` + (meta ? '?' + q({ cwd: meta.cwd, agent: meta.agent }) : ''));
     state.data.set(id, s);
     if (meta && meta.title && meta.title !== s.title) s.customTitle = meta.title;
     emit('session-updated', id, { sessionUpdate: 'x_replay_end' });
@@ -49,7 +50,9 @@ async function loadSession(id) {
 // ---------------- live events (SSE) ----------------
 let es;
 function connect() {
-  es = new EventSource('/api/events');
+  if (es) try { es.close(); } catch (_) {}
+  es = new EventSource(apiUrl('/api/events'));
+  es.addEventListener('agents', e => { state.agents = JSON.parse(e.data); renderStatus(); emit('agents'); });
   es.addEventListener('hello', e => { const d = JSON.parse(e.data); state.connected = true; state.acp = d.acp; renderStatus(); if (state.wasDisconnected) { state.wasDisconnected = false; resync(); } });
   es.addEventListener('update', e => {
     const { id, update } = JSON.parse(e.data);
@@ -98,35 +101,25 @@ function beep(kind) {
 }
 on('test-sound', () => beep('done'));
 
-// Keep the phone screen on while any agent turn is running (Screen Wake Lock API).
-let wakeLock = null;
-async function syncWakeLock() {
-  const want = state.prefs.wakeLock && document.visibilityState === 'visible' && state.sessions.some(s => s.running);
-  try {
-    if (want && !wakeLock && 'wakeLock' in navigator) {
-      wakeLock = await navigator.wakeLock.request('screen');
-      wakeLock.addEventListener('release', () => { wakeLock = null; });
-    } else if (!want && wakeLock) { const w = wakeLock; wakeLock = null; await w.release(); }
-  } catch (_) { wakeLock = null; }
+// Keep the phone screen on while any agent turn is running (native.js: Capacitor or Wake Lock API).
+function syncWakeLock() {
+  keepAwake(!!(state.prefs.wakeLock && document.visibilityState === 'visible' && state.sessions.some(s => s.running)));
 }
 document.addEventListener('visibilitychange', syncWakeLock);
 on('prefs', k => { if (k === 'wakeLock') syncWakeLock(); });
 on('list-updated', syncWakeLock);
 
-function vibrate(kind) {
-  if (!state.isTouch || !state.prefs.vibrate || !navigator.vibrate) return;
-  try { navigator.vibrate(kind === 'permission' ? [60, 60, 60] : kind === 'error' ? [200] : [40]); } catch (_) {}
-}
+function vibrate(kind) { if ((state.isTouch || isNativeApp) && state.prefs.vibrate) haptic(kind); }
 function attention({ id, kind, text }) {
   const key = kind === 'permission' ? 'perm' : kind === 'error' ? 'error' : 'done';
   const p = state.prefs;
   const visibleHere = document.visibilityState === 'visible' && state.activeId === id;
   if (p.sound[key] && !(visibleHere && key === 'done')) beep(kind);
   if (!(visibleHere && key === 'done')) vibrate(kind);
-  if (p.desktop && p.notify[key] && document.visibilityState !== 'visible' && 'Notification' in window && Notification.permission === 'granted') {
+  if (p.desktop && p.notify[key] && document.visibilityState !== 'visible') {
     const meta = state.sessions.find(s => s.id === id);
-    const n = new Notification(kind === 'permission' ? t('perm.title') : kind === 'error' ? 'agy error' : 'agy', { body: (meta ? meta.title + ' — ' : '') + text, tag: id + kind, icon: '/icons/icon.svg' });
-    n.onclick = () => { window.focus(); openSession(id); n.close(); };
+    const who = meta ? agentInfo(meta.agent).name : 'agy';
+    notify(kind === 'permission' ? `${who}: ${t('perm.title')}` : kind === 'error' ? `${who} error` : who, (meta ? meta.title + ' — ' : '') + text, () => openSession(id));
   }
   if (!visibleHere && kind !== 'done') toast(`${kind === 'permission' ? t('perm.title') : 'Error'}: ${text}`, kind === 'error' ? 'error' : 'info');
   const total = state.sessions.reduce((a, s) => a + (s.permissions || 0), 0);
@@ -163,23 +156,39 @@ export function openSession(id) { location.hash = '#/s/' + encodeURIComponent(id
 on('open-session', id => openSession(id));
 
 // ---------------- actions ----------------
-async function newSession(cwd, prompt) {
+async function newSession(cwd, prompt, agent) {
   cwd = cwd || state.activeProject || (activeSession() && activeSession().cwd);
-  if (!cwd) { openProjectDialog(p => newSession(p.path, prompt)); return; }
-  const tId = toast(t('common.loading'));
+  if (!cwd) { openProjectDialog(p => newSession(p.path, prompt, agent)); return; }
+  agent = agent || defaultAgentId();
+  toast(`${agentInfo(agent).name}: ${t('common.loading')}`);
   try {
-    const body = { cwd };
-    if (state.prefs.defaultModel) body.model = state.prefs.defaultModel;
-    if (state.prefs.defaultMode) body.mode = state.prefs.defaultMode;
+    const body = { cwd, agent };
+    const d = (state.prefs.agentDefaults || {})[agent] || {};
+    if (d.model) body.model = d.model;
+    if (d.mode) body.mode = d.mode;
     if (prompt) body.prompt = prompt;
     const s = await POST('/api/sessions', body);
+    s.agent = s.agent || agent;
     state.data.set(s.id, s);
-    state.sessions.unshift({ id: s.id, cwd: s.cwd, title: t('session.untitled'), updatedAt: new Date().toISOString(), running: !!prompt });
+    state.sessions.unshift({ id: s.id, agent, cwd: s.cwd, title: t('session.untitled'), updatedAt: new Date().toISOString(), running: !!prompt });
     state.activeProject = s.cwd;
     setPref('lastProject', s.cwd);
     openSession(s.id);
   } catch (e) { toast(e.message, 'error'); }
 }
+// pick an agent, then create a session with it
+function newSessionWith(cwd) {
+  const list = usableAgents();
+  if (!list.length) { toast(t('agents.none'), 'error'); openSettings('agents'); return; }
+  picker({
+    placeholder: t('agents.choose'),
+    items: list.map(a => ({ label: a.name, hint: a.vendor + (a.status === 'ready' ? '' : ' · ' + a.status), id: a.id, a })),
+    render: it => h('div.pal-item', agentBadge(it.a), h('span.lbl', it.label), h('span.hint', it.hint)),
+    onPick: it => newSession(cwd, undefined, it.id),
+  });
+}
+on('new-session-with', cwd => newSessionWith(cwd));
+
 on('delete-session', async id => {
   if (!(await confirmDialog(t('session.deleteConfirm'), { danger: true, okText: t('session.delete') }))) return;
   try {
@@ -217,6 +226,7 @@ function sessionMenu(anchor, s) {
 function projectMenu(anchor, p) {
   menu(anchor, [
     { icon: 'plus', label: t('session.new'), run: () => newSession(p.path) },
+    { icon: 'sparkles', label: t('agents.newWith'), run: () => newSessionWith(p.path) },
     { icon: 'terminal', label: t('terminal.new'), run: () => { state.activeProject = p.path; newTerminal(); } },
     { icon: 'edit', label: t('session.rename'), run: async () => { const v = await promptDialog(t('session.rename'), p.name); if (v) { if (!p.saved) await POST('/api/projects', { path: p.path }); await PATCH('/api/projects', { path: p.path, patch: { name: v } }); } } },
     p.saved ? { icon: 'x', label: t('project.remove'), run: () => DEL('/api/projects?' + q({ path: p.path })) } : { icon: 'pin', label: t('project.add'), run: () => POST('/api/projects', { path: p.path }) },
@@ -236,6 +246,7 @@ function buildSidebar() {
       h('button.icon-btn.show-mobile', { on: { click: () => app.classList.remove('sidebar-open') } }, icon('x', 17))),
     h('button.btn.sb-new', { on: { click: () => newSession() } }, icon('plus', 15), t('session.new'), h('kbd', { style: { marginInlineStart: 'auto' } }, 'Alt+N')),
     h('div.sb-search', icon('search', 14), searchInput),
+    agentFilterEl,
     sbList,
     h('div.sb-foot', statusEl,
       h('button.icon-btn', { title: t('palette.title'), on: { click: () => openPalette() } }, icon('search', 16)),
@@ -246,9 +257,14 @@ function buildSidebar() {
 
 function renderStatus() {
   statusEl.innerHTML = '';
-  const st = !state.connected ? ['err', t('status.disconnected')] : state.acp === 'ready' ? ['ok', t('status.ready')] : state.acp === 'starting' ? ['warn', t('status.starting')] : ['err', t('status.error')];
+  const en = usableAgents();
+  const ready = en.filter(a => a.status === 'ready');
+  const label = en.length ? `${ready.length}/${en.length} ${t('agents.ready')}` : t('status.ready');
+  const st = !state.connected ? ['err', t('status.disconnected')] : ready.length ? [ready.length === en.length ? 'ok' : 'warn', label] : state.acp === 'starting' || en.some(a => a.status === 'starting') ? ['warn', t('status.starting')] : ['err', en.length ? label : t('agents.none')];
   statusEl.append(h('span.dot.' + st[0]), h('span.ellipsis', st[1]));
-  statusEl.onclick = () => openSettings('server');
+  statusEl.title = en.map(a => `${a.name}: ${a.status}`).join('\n');
+  statusEl.onclick = () => openSettings('agents');
+  renderAgentFilter();
 }
 
 // Many live events can arrive per frame; rebuild the sidebar at most once per frame.
@@ -263,7 +279,8 @@ function renderSidebar() {
   const byCwd = {};
   for (const s of state.sessions) {
     if (s.archived && !showArch) continue;
-    if (qq && !(s.title || '').toLowerCase().includes(qq) && !(s.cwd || '').toLowerCase().includes(qq)) continue;
+    if (state.prefs.agentFilter && (s.agent || 'agy') !== state.prefs.agentFilter) continue;
+    if (qq && !(s.title || '').toLowerCase().includes(qq) && !(s.cwd || '').toLowerCase().includes(qq) && !agentInfo(s.agent).name.toLowerCase().includes(qq)) continue;
     (byCwd[s.cwd] = byCwd[s.cwd] || []).push(s);
   }
   if (!state.sessionsLoaded) sbList.appendChild(h('div.muted.pad', t('common.loading')));
@@ -290,9 +307,24 @@ function renderSidebar() {
   sbList.appendChild(h('div.sb-more', { style: { paddingInlineStart: '8px', marginTop: '8px' }, on: { click: () => { setPref('showArchived', !showArch); renderSidebar(); } } }, icon('archive', 12), ' ', showArch ? t('session.hideArchived') : t('session.showArchived')));
 }
 
+const multiAgent = () => usableAgents().length > 1 || state.sessions.some(s => s.agent && s.agent !== 'agy');
+// filter chips: All / per agent (only when more than one agent is in use)
+const agentFilterEl = h('div.agent-filter');
+function renderAgentFilter() {
+  agentFilterEl.innerHTML = '';
+  const used = [...new Set(state.sessions.map(s => s.agent || 'agy'))];
+  const list = state.agents.filter(a => used.includes(a.id) || (a.enabled && a.installed));
+  if (list.length < 2) { agentFilterEl.classList.add('hidden'); return; }
+  agentFilterEl.classList.remove('hidden');
+  const cur = state.prefs.agentFilter;
+  const chip = (id, label, a) => h('button.chip-btn' + (cur === id ? '.on' : ''), { on: { click: () => { setPref('agentFilter', cur === id ? '' : id); renderAgentFilter(); renderSidebar(); } } }, a ? agentBadge(a, true) : null, label);
+  agentFilterEl.append(chip('', t('agents.all')), ...list.map(a => chip(a.id, a.name, a)));
+}
+
 function sessionRow(s) {
   const row = h('div.sess' + (s.id === state.activeId ? '.active' : ''), { title: s.title, on: { click: () => openSession(s.id), contextmenu: e => { e.preventDefault(); sessionMenu({ x: e.clientX, y: e.clientY }, s); } } },
     s.running ? h('span.dot.run') : s.permissions ? h('span.badge.warn', '!') : s.pinned ? icon('pin', 12, 'pinmark') : null,
+    multiAgent() ? agentBadge(agentInfo(s.agent), true) : null,
     h('span.title.ellipsis', s.archived ? '🗄 ' + s.title : s.title),
     h('span.time', relTime(s.updatedAt, getLang())),
     h('div.acts', h('button.icon-btn.sm', { on: { click: e => { e.stopPropagation(); sessionMenu(e.currentTarget, s); } } }, icon('more', 14))));
@@ -322,23 +354,34 @@ function renderHome() {
   const ta = h('textarea', { rows: 3, placeholder: t('prompt.placeholder'), dir: 'auto' });
   let target = proj ? proj.path : null;
   const projPill = h('button.pill', { on: { click: e => menu(e.currentTarget, projects.slice(0, 15).map(p => ({ icon: 'folder', label: p.name, hint: shortPath(p.path, state.home), run: () => { target = p.path; state.activeProject = p.path; projPill.lastChild.textContent = p.name; } })).concat(['-', { icon: 'folderOpen', label: t('project.open') + '…', run: () => openProjectDialog(p => { target = p.path; state.activeProject = p.path; renderMain(); }) }])) } }, icon('folder', 13), h('span', proj ? proj.name : t('home.pickProject')));
-  const go = () => { const v = ta.value.trim(); if (!target) return openProjectDialog(p => newSession(p.path, v ? [{ type: 'text', text: v }] : undefined)); newSession(target, v ? [{ type: 'text', text: v }] : undefined); };
+  // agent pill: which coding agent runs the new session
+  let agentId = defaultAgentId();
+  const agentPill = h('button.pill', { title: t('agents.choose') });
+  const drawAgentPill = () => { const a = agentInfo(agentId); agentPill.replaceChildren(agentBadge(a, true), h('span', a.name)); };
+  agentPill.addEventListener('click', e => {
+    const list = usableAgents();
+    menu(e.currentTarget, list.map(a => ({ icon: a.id === agentId ? 'check' : 'sparkles', label: a.name, hint: a.status === 'ready' ? a.vendor : a.status, run: () => { agentId = a.id; setPref('defaultAgent', a.id); drawAgentPill(); } }))
+      .concat(['-', { icon: 'settings', label: t('agents.manage'), run: () => openSettings('agents') }]));
+  });
+  drawAgentPill();
+  const go = () => { const v = ta.value.trim(); const pr = v ? [{ type: 'text', text: v }] : undefined; if (!target) return openProjectDialog(p => newSession(p.path, pr, agentId)); newSession(target, pr, agentId); };
   ta.addEventListener('keydown', e => { if (e.key === 'Enter' && ((state.prefs.enterSend && !e.shiftKey) || e.ctrlKey || e.metaKey)) { e.preventDefault(); go(); } });
-  const composer = h('div.composer', ta, h('div.composer-bar', projPill, h('span.spacer'), h('button.send-btn', { title: t('home.start'), on: { click: go } }, icon('send', 16))));
+  const composer = h('div.composer', ta, h('div.composer-bar', h('div.pills', agentPill, projPill), h('span.spacer'), h('button.send-btn', { title: t('home.start'), on: { click: go } }, icon('send', 16))));
   const recentSessions = state.sessions.filter(s => !s.archived && (!proj || s.cwd === proj.path)).slice(0, 8);
   const home = h('div.home', h('div.home-inner',
-    h('div.hero', h('div.logo-mark', 'A'), h('h1', 'agy'), h('p', t('app.tagline'))),
+    h('div.hero', h('div.logo-mark', 'A'), h('h1', 'agy web'), h('p', t('app.tagline'))),
     composer,
     projects.length ? h('div', h('div.section-title', t('project.recent'), h('span.grow'), h('button.btn.sm.ghost', { on: { click: () => openProjectDialog(p => { location.hash = '#/p/' + encodeURIComponent(p.path); }) } }, icon('plus', 13), t('project.add'))),
       h('div.cards', projects.slice(0, 9).map(p => h('div.card', { style: p.path === (proj && proj.path) ? { borderColor: 'var(--accent)' } : null, on: { click: () => { location.hash = '#/p/' + encodeURIComponent(p.path); } } },
         h('div.avatar', { style: { background: hashColor(p.path) } }, (p.name || '?')[0]), h('div.grow', { style: { minWidth: 0 } }, h('div.ellipsis', { style: { fontWeight: 600 } }, p.name), h('div.faint.ellipsis.mono', { style: { fontSize: '11px' } }, shortPath(p.path, state.home)))))))
       : h('div.empty-state', h('button.btn.primary', { on: { click: () => openProjectDialog(p => newSession(p.path)) } }, icon('folderOpen', 15), t('project.open'))),
     recentSessions.length ? h('div', h('div.section-title', t('session.recent') + (proj ? ' · ' + proj.name : '')), h('div.list-rows', recentSessions.map(s => h('div.list-row', { on: { click: () => openSession(s.id) } },
-      s.running ? h('span.dot.run') : icon('message', 15), h('span.grow.ellipsis', s.title), h('span.faint', { style: { fontSize: '12px' } }, relTime(s.updatedAt, getLang())))))) : null,
+      s.running ? h('span.dot.run') : agentBadge(agentInfo(s.agent), true), h('span.grow.ellipsis', s.title), h('span.faint', { style: { fontSize: '12px' } }, relTime(s.updatedAt, getLang())))))) : null,
   ));
   return h('div.grow', { style: { display: 'flex', flexDirection: 'column', minHeight: 0 } }, hdr, home);
 }
 
+on('agents', () => { if (!state.activeId) renderMain(); renderSidebarSoon(); });
 on('rerender', () => { buildSidebar(); renderSidebar(); if (!state.activeId) renderMain(); renderPanel(); });
 
 // ---------------- commands ----------------
@@ -347,6 +390,8 @@ const hasSession = () => !!state.activeId;
 register({ id: 'palette', title: () => t('palette.title'), group: G.a, keys: 'mod+k', icon: 'search', run: openPalette });
 register({ id: 'palette2', title: () => t('palette.title') + ' ', group: G.a, keys: 'mod+shift+p', icon: 'search', run: openPalette, hidden: true });
 register({ id: 'session.new', title: () => t('session.new'), group: G.s, keys: 'alt+n', icon: 'plus', run: () => newSession() });
+register({ id: 'session.newWith', title: () => t('agents.newWith'), group: G.s, keys: 'alt+shift+n', icon: 'sparkles', run: () => newSessionWith() });
+register({ id: 'agents.manage', title: () => t('agents.manage'), group: G.a, keys: '', icon: 'sparkles', run: () => openSettings('agents') });
 register({ id: 'project.open', title: () => t('project.open'), group: G.p, keys: 'mod+o', icon: 'folderOpen', run: () => openProjectDialog(p => { location.hash = '#/p/' + encodeURIComponent(p.path); }) });
 register({ id: 'file.open', title: () => t('files.open'), group: G.p, keys: 'mod+p', icon: 'file', run: () => openFileFinder((activeSession() && activeSession().cwd) || state.activeProject || state.home, f => openFile(f)) });
 register({ id: 'settings.open', title: () => t('settings.title'), group: G.a, keys: 'mod+,', icon: 'settings', run: () => openSettings() });
@@ -373,7 +418,7 @@ register({ id: 'session.prev', title: 'Previous session', group: G.n, keys: 'alt
 register({ id: 'session.next', title: 'Next session', group: G.n, keys: 'alt+arrowright', icon: 'chevronRight', run: () => cycleSession(1) });
 register({ id: 'focus.input', title: 'Focus input', group: G.n, keys: 'mod+l', icon: 'edit', when: hasSession, run: () => currentView()?.ta.focus() });
 register({ id: 'home', title: 'Go home', group: G.n, keys: 'alt+h', icon: 'home', run: () => { location.hash = '#/'; } });
-register({ id: 'acp.restart', title: 'Restart agy process', group: G.a, keys: '', icon: 'refresh', run: async () => { await POST('/api/acp/restart'); toast('Restarting agy…'); } });
+register({ id: 'acp.restart', title: 'Restart all agents', group: G.a, keys: '', icon: 'refresh', run: async () => { await POST('/api/acp/restart'); toast('Restarting agy…'); } });
 register({ id: 'list.refresh', title: 'Refresh sessions', group: G.a, keys: '', icon: 'refresh', run: () => refreshList(true) });
 register({ id: 'session.switch', title: 'Switch session…', group: G.n, keys: 'mod+j', icon: 'message', run: () => picker({ placeholder: t('session.search'), items: state.sessions.map(s => ({ label: s.title, hint: basename(s.cwd), icon: s.running ? 'refresh' : 'message', id: s.id })), onPick: it => openSession(it.id) }) });
 function cycleSession(d) {
@@ -386,14 +431,25 @@ installShortcuts();
 // ---------------- boot ----------------
 (async function boot() {
   buildSidebar();
+  // mobile app: the UI is bundled locally, so it must first know which server to talk to
+  window.addEventListener('agyweb:unauthorized', () => { if (!document.querySelector('.connect-dialog')) openConnectDialog(() => location.reload()); });
+  onBackButton(() => {
+    const ov = [...document.querySelectorAll('.overlay, .lightbox, .menu')].pop();
+    if (ov) { ov.remove(); return; }
+    if (app.classList.contains('sidebar-open')) { app.classList.remove('sidebar-open'); return; }
+    if (state.panel.open) { state.panel.open = false; renderPanel(); emit('panel-changed'); return; }
+    if (location.hash && location.hash !== '#/') history.back();
+  });
+  if (isNativeApp && !conn.base) { openConnectDialog(() => location.reload()); return; }
   try {
     state.boot = await GET('/api/bootstrap');
     state.home = state.boot.home; state.projects = state.boot.projects; state.acp = state.boot.acp; state.terminals = state.boot.terminals || [];
-  } catch (e) { toast(e.message, 'error'); }
+    state.agents = state.boot.agents || [];
+  } catch (e) { if (!/unauthorized/.test(e.message)) toast(e.message, 'error'); if (conn.base && !state.boot) { openConnectDialog(() => location.reload()); return; } }
   connect();
   route();
-  renderSidebar();
+  renderSidebar(); renderStatus();
   await refreshList();
   route();
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && !conn.base && !isNativeApp) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();

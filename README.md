@@ -1,52 +1,114 @@
 # agy web
 
-An **opencode-serve style web interface for the Antigravity CLI (`agy`)**.
-It drives `agy acp` (Agent Client Protocol over stdio) and turns it into a full browser UI — built for Termux / Android but works anywhere Node.js runs.
+**Every coding agent, one interface.** A fast, mobile-first web UI (and soon a phone app) for any
+coding agent that speaks the [Agent Client Protocol (ACP)](https://agentclientprotocol.com):
 
-## Run
+| Agent | Command | Models / providers |
+| --- | --- | --- |
+| **Antigravity** (agy) | `agy acp` | Gemini, Claude, GPT models of your plan |
+| **OpenCode** | `opencode acp` | 75+ providers — Anthropic, OpenAI, Google, Groq, OpenRouter, Hugging Face, local llama.cpp/Ollama… |
+| **Gemini CLI** | `gemini --experimental-acp` | Gemini |
+| **Claude Code** | `claude-code-acp` | Claude |
+| **Codex** | `codex-acp` | OpenAI |
+| **Qwen Code** | `qwen --acp` | any OpenAI-compatible endpoint |
+| **Goose** | `goose acp` | 30+ providers (switchable per session) |
+| **Kimi Code** | `kimi acp` | Moonshot |
+| *Custom* | anything ACP over stdio | — |
+
+Built for Termux / Android first, runs anywhere Node.js ≥ 18 runs (Linux, macOS, Windows/WSL, Docker).
+
+## Quick start
 
 ```bash
-agy-web start      # start in background, prints URL with login key
-agy-web open       # start (if needed) and open in the phone browser
-agy-web status | stop | restart | logs | password
-agy-web serve --hostname 0.0.0.0 --port 4097   # foreground (LAN access)
-agy-web serve --no-auth                         # disable password
+npm install                       # in this directory
+./bin/agy-web start               # background; prints the URL with the login key
+./bin/agy-web open                # start (if needed) and open the browser (Termux)
+./bin/agy-web status | stop | restart | logs | password
+./bin/agy-web serve --hostname 0.0.0.0     # foreground, reachable on your LAN
 ```
 
-Default address: `http://127.0.0.1:4097`. A password is generated on first start and stored in
-`~/.local/share/agy-web/config.json` (open `/?key=<password>` once to log in, a cookie is set).
-A Termux:Widget shortcut is installed at `~/.shortcuts/Agy-Web`.
+Open `http://127.0.0.1:4097/?key=<password>` once — a cookie keeps you signed in.
+The password is generated on first start and stored in `~/.local/share/agy-web/config.json`.
 
-## Features (mapped from opencode serve)
+Then **Settings → Agents**: agy and OpenCode are enabled by default when installed; every other
+installed agent is one toggle away, and missing ones show their install command.
 
-| opencode serve | agy web |
+## Features
+
+| Area | What you get |
 | --- | --- |
-| Projects + sessions sidebar | Projects (saved + discovered from sessions), sessions per project, search, pin, rename, archive, delete, running / permission badges |
-| Session timeline | Streaming markdown, thinking blocks, tool cards (shell output, edit diffs, reads, searches, sub-agents, tasks), timings & token usage |
-| Timeline detail presets | Everything / Detailed / Compact / Quiet / Messages only |
-| Composer | `@` file mentions (fuzzy), `/` slash commands (agy commands + skills + local), `!` shell mode, image/file attachments (paste, drag-drop, picker), history (↑) |
-| Queue / Steer | Follow-ups while the agent works are queued (removable) or steer (interrupt + send) |
-| Agent / model / effort | agy modes (Default, Accept edits, Auto, Plan), model picker, thinking level; cycle shortcuts |
-| Permissions | Inline permission dock with diff/command preview: Allow once / Always allow (per tool, per session) / Deny; auto-accept toggle |
-| Todo dock | Live task list from agy `update_steps` / ACP plans |
-| Context usage | Context ring (used / window) + token totals |
-| Review panel | Session changes (snapshots taken before each edit → real diffs, revert file / revert all / revert single edit) and Git changes |
-| Files panel | File tree, syntax-highlighted viewer, line → add to prompt, quick edit & save, raw open, Ctrl+P file finder |
-| Terminal | Real PTY terminals (xterm.js over WebSocket), multiple tabs, persist across reloads, mobile key bar |
-| Command palette | Ctrl+K with every action + recent sessions |
-| Keybinds | Customisable shortcuts (Settings → Shortcuts) |
-| Settings | Language (English / العربية RTL), color scheme, 10 themes, fonts, notifications & sounds, agent defaults, extensions (MCP, plugins, skills), server status |
-| Notifications | Desktop notifications + sounds for done / permission / error |
-| Export | Markdown / JSON export, copy transcript, copy `agy -r <id>` resume command |
-| Multi-client | All state lives in the server; any number of tabs/devices stay in sync over SSE |
-| PWA | Installable to the home screen |
+| **Multi-agent** | Run sessions on different agents side by side. Agent picker on the home composer, *New session with agent…* (Alt+Shift+N), per-agent badges and filter chips in the sidebar, per-agent default model & mode. Agents start lazily, restart with back-off, and stop retrying when they cannot start (e.g. not signed in). |
+| **Providers & models** | Each agent's own options are rendered generically from ACP `configOptions`: provider selector (Goose), searchable model picker grouped by provider (OpenCode lists ~1,500 models), effort/thinking level, modes (Build/Plan, Auto/Approve…), plus any extra option an agent exposes. |
+| **Shared MCP extensions** | Enable popular MCP servers once for **all** agents: Context7, DeepWiki, GitHub, Filesystem, Memory, Sequential Thinking, Fetch, Brave Search, Playwright, Supabase — or add your own (stdio / HTTP / SSE). Secrets are stored server-side only. Each agent's native MCP config is shown too. |
+| **Sessions** | Projects (saved + discovered), search, pin, rename, archive, delete, running / permission badges, resume commands for each CLI. |
+| **Timeline** | Streaming markdown with cached rendering, thinking blocks, tool cards (shell, diffs, reads, searches, sub-agents, todos), HTML/SVG live preview (sandboxed), timings & tokens; 5 detail presets. |
+| **Composer** | `@` file mentions, `/` slash commands (agent + local), `!` shell mode, image/file attachments, history, queue or steer follow-ups, resend. |
+| **Permissions** | Inline approval dock with diff/command preview, allow once / always (per tool) / deny, auto-approve per session or globally. |
+| **Review** | Snapshots before every edit (works for all agents) → real diffs, revert file / all / single edit; Git changes view. |
+| **Files & terminal** | File tree, highlighted viewer, quick edit; real PTY terminals over WebSocket with a mobile key bar. |
+| **App-like** | Command palette (Ctrl+K), customisable shortcuts, 10 themes, English / العربية (RTL), notifications, sounds, vibration, keep-screen-on, PWA install. |
+| **Performance** | gzip + ETag for assets, async file I/O, coalesced streaming renders, highlight cache, debounced snapshot writes, service-worker caching. |
+
+## Configuration
+
+| Flag | Env | Default | |
+| --- | --- | --- | --- |
+| `--port` | `AGY_WEB_PORT` | `4097` | |
+| `--hostname` | `AGY_WEB_HOST` | `127.0.0.1` | `0.0.0.0` for LAN / server |
+| `--password` | `AGY_WEB_PASSWORD` | generated | |
+| `--no-auth` | `AGY_WEB_NO_AUTH=1` | off | trusted networks only |
+| `--tls-cert`, `--tls-key` | `AGY_WEB_TLS_CERT`, `AGY_WEB_TLS_KEY` | — | serve HTTPS directly |
+| `--trust-proxy` | `AGY_WEB_TRUST_PROXY=1` | off | honour `X-Forwarded-*` behind a reverse proxy |
+| `--cors` | `AGY_WEB_CORS` | app origins | extra origins allowed to use the API with a bearer token |
+| — | `AGY_WEB_DATA` | `~/.local/share/agy-web` | state, snapshots, config |
+| `--dir` | — | — | add a project at start-up |
+
+Agents, extensions and defaults are managed in the UI and persisted in `$AGY_WEB_DATA/state.json` (mode 600).
+
+## Deployment
+
+See **[docs/DEPLOY.md](docs/DEPLOY.md)** — Docker / Compose, systemd, reverse proxy (Caddy/nginx) with HTTPS, Termux:Boot, security checklist.
+
+## Mobile app
+
+The UI is origin-independent and ready to be wrapped as a native app — see **[docs/MOBILE.md](docs/MOBILE.md)**
+(`npm run build:web` produces the self-contained `dist/` bundle; device features go through `public/js/native.js`).
 
 ## Architecture
 
 ```
-browser ──HTTP/SSE/WS──> server/index.js ──stdio JSON-RPC──> agy acp
-                         ├─ sessions.js   session state, queue, permissions, edit snapshots
-                         ├─ acp.js        ACP client (auto-restart)
-                         └─ pty-bridge.py real PTYs for terminals
+browser / app ──HTTP + SSE + WS──> server/index.js ──stdio JSON-RPC (ACP)──> agy acp
+                                    ├─ agents.js      agent registry: presets, custom agents,  ├─> opencode acp
+                                    │                 lazy start, status, env               ├─> gemini --experimental-acp
+                                    ├─ sessions.js    multi-agent sessions, listing, queue,  └─> …any ACP agent
+                                    │                 permissions, edit snapshots
+                                    ├─ extensions.js  shared MCP servers → ACP mcpServers
+                                    ├─ acp.js         ACP client (auto-restart with limits)
+                                    └─ pty-bridge.py  real PTYs for terminals
 public/js/reducer.js is shared by server and browser to fold ACP updates into a session model.
 ```
+
+### HTTP API (selection)
+
+| | |
+| --- | --- |
+| `GET /api/health` | public liveness probe |
+| `POST /api/auth/token` `{password}` | → `{token}` for apps (send as `Authorization: Bearer`, or `?token=` for SSE/WS) |
+| `GET /api/agents` · `PATCH /api/agents/:id` · `POST /api/agents` · `POST /api/agents/:id/restart` | agent management |
+| `GET /api/extensions` · `PATCH /api/extensions/:id` · `POST /api/extensions` | shared MCP servers |
+| `GET /api/sessions` · `POST /api/sessions {cwd, agent, prompt?}` · `POST /api/sessions/:id/prompt` | sessions |
+| `GET /api/events` | Server-Sent Events: `update`, `list`, `agents`, `attention`, `terminals` |
+
+## Development
+
+```bash
+npm run check        # syntax + import/export consistency of every module
+npm run build:web    # static bundle in dist/ (mobile app / static hosting)
+AGY_WEB_DEBUG=1 node server/index.js   # agents' stderr in the console
+```
+
+No build step for the web UI itself — plain ES modules served as-is.
+
+## License
+
+MIT

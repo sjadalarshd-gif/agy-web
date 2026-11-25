@@ -1,8 +1,8 @@
 // Session view: header, timeline (messages/parts/tools) and composer.
-import { h, icon, $, GET, POST, PATCH, DEL, q, toast, renderMarkdown, renderDiff, diffStats, fmtNum, fmtDur, relTime, basename, shortPath, copyText, download, escapeHtml, fileToBase64, fileToText, debounce, highlight } from './util.js';
+import { h, icon, $, GET, POST, PATCH, DEL, q, toast, renderMarkdown, renderDiff, diffStats, fmtNum, fmtDur, relTime, basename, shortPath, copyText, download, escapeHtml, fileToBase64, fileToText, debounce, highlight, cfgOptions } from './util.js';
 import { t, getLang } from './i18n.js';
-import { state, emit, on, setPref } from './store.js';
-import { menu, openModelPicker, confirmDialog, promptDialog, lightbox, modal } from './dialogs.js';
+import { state, emit, on, setPref, agentInfo } from './store.js';
+import { menu, openModelPicker, openConfigPicker, confirmDialog, promptDialog, lightbox, modal, agentBadge } from './dialogs.js';
 import { run as runCmd } from './keys.js';
 
 let view = null; // current session view instance
@@ -21,7 +21,14 @@ const TOOL_NAMES = {
   update_steps: ['Tasks', 'list'], schedule: ['Schedule', 'bolt'], ask_question: ['Question', 'message'], send_message: ['Message', 'message'],
   manage_task: ['Task', 'cpu'], define_subagent: ['Define agent', 'sparkles'], manage_subagents: ['Agents', 'sparkles'], run_workflow: ['Workflow', 'layers'],
   generate_image: ['Image', 'image'], browser_subagent: ['Browser', 'globe'],
+  // opencode / gemini / qwen / claude-code style names
+  bash: ['Shell', 'terminal'], shell: ['Shell', 'terminal'], read: ['Read', 'file'], write: ['Write', 'edit'], edit: ['Edit', 'edit'], multiedit: ['Edit', 'edit'],
+  patch: ['Patch', 'edit'], glob: ['Find', 'search'], grep: ['Search', 'search'], list: ['List', 'folder'], ls: ['List', 'folder'], webfetch: ['Fetch', 'globe'],
+  websearch: ['Web search', 'globe'], task: ['Agent', 'sparkles'], todowrite: ['Tasks', 'list'], todoread: ['Tasks', 'list'],
 };
+
+const cfgBy = (s, cat) => (s.configOptions || []).find(o => (o.category === cat || o.id === cat) && (!o.type || o.type === 'select'));
+const cfgName = o => { const c = cfgOptions(o).find(x => x.value === o.currentValue); return c ? c.name : String(o.currentValue || ''); };
 const KIND_ICON = { execute: 'terminal', edit: 'edit', read: 'file', search: 'search', fetch: 'globe', think: 'brain', delete: 'trash', move: 'file', other: 'tool' };
 const META_RE = /x_meta|x_turn|x_permission|x_queue|config_option|current_mode|usage|available_commands|session_info|tool_call|x_user_prompt/;
 
@@ -55,8 +62,10 @@ function openPreview(code) {
 
 function toolLabel(p) {
   const inp = p.rawInput || p.args || {};
-  const [name, ic] = TOOL_NAMES[p.name] || [p.name ? p.name.replace(/_/g, ' ') : (p.kind || 'tool'), KIND_ICON[p.kind] || 'tool'];
-  let arg = inp.CommandLine || inp.Path || inp.AbsolutePath || inp.TargetFile || inp.DirectoryPath || inp.SearchPath || inp.Query || inp.query || inp.Url || inp.url || inp.Pattern || inp.Role || inp.Prompt || inp.Message || p.title || '';
+  const key = p.name || (p.title && /^[\w-]+$/.test(p.title) ? p.title.toLowerCase() : '');
+  const [name, ic] = TOOL_NAMES[key] || [p.name ? p.name.replace(/_/g, ' ') : (p.title && p.title.length < 40 ? p.title : (p.kind || 'tool')), KIND_ICON[p.kind] || 'tool'];
+  let arg = inp.CommandLine || inp.command || inp.Path || inp.AbsolutePath || inp.TargetFile || inp.filePath || inp.file_path || inp.path || inp.DirectoryPath || inp.SearchPath || inp.Query || inp.query || inp.Url || inp.url || inp.Pattern || inp.pattern || inp.Role || inp.Prompt || inp.prompt || inp.description || inp.Message || (p.title !== name ? p.title : '') || '';
+  if (Array.isArray(arg)) arg = arg.join(' ');
   if (typeof arg !== 'string') arg = JSON.stringify(arg);
   if (state.home && arg.startsWith(state.home)) arg = '~' + arg.slice(state.home.length);
   return { name, ic, arg: arg.split('\n')[0].slice(0, 300) };
@@ -85,6 +94,9 @@ function diffItems(p) {
     else if (typeof inp.TargetContent === 'string' && typeof inp.ReplacementContent === 'string') items.push({ path: inp.TargetFile || inp.Path, before: inp.TargetContent, after: inp.ReplacementContent });
     else if (typeof inp.Content === 'string' && (p.name === 'write_file' || inp.Overwrite !== undefined)) items.push({ path: inp.Path || inp.TargetFile, before: '', after: inp.Content });
     else if (Array.isArray(inp.ReplacementChunks)) for (const c of inp.ReplacementChunks) items.push({ path: inp.TargetFile, before: c.TargetContent || '', after: c.ReplacementContent || '' });
+    else if (typeof inp.oldString === 'string' && typeof inp.newString === 'string') items.push({ path: inp.filePath || inp.file_path, before: inp.oldString, after: inp.newString });
+    else if (typeof inp.old_string === 'string' && typeof inp.new_string === 'string') items.push({ path: inp.file_path || inp.filePath, before: inp.old_string, after: inp.new_string });
+    else if (typeof inp.content === 'string' && (inp.filePath || inp.file_path)) items.push({ path: inp.filePath || inp.file_path, before: '', after: inp.content });
   }
   return items;
 }
@@ -162,7 +174,10 @@ class SessionView {
     hd.appendChild(h('button.icon-btn', { title: 'Sidebar', on: { click: () => emit('toggle-sidebar') } }, icon(state.isTouch || innerWidth <= 900 ? 'menu' : 'sidebar', 18)));
     const tEl = h('span.t.ellipsis', { title: t('session.rename'), on: { click: () => this.rename() } }, title);
     const model = s && s.models && s.models.availableModels.find(m => m.modelId === s.models.currentModelId);
-    hd.appendChild(h('div.hdr-title', tEl, h('div.sub', h('span.ellipsis.mono', shortPath(s ? s.cwd : meta.cwd || '', state.home)), model ? h('span.ellipsis.hide-mobile', '· ' + model.name) : null)));
+    const modelCfg = s && cfgBy(s, 'model');
+    const modelName = modelCfg ? cfgName(modelCfg) : model ? model.name : '';
+    const ag = agentInfo((s && s.agent) || meta.agent);
+    hd.appendChild(h('div.hdr-title', tEl, h('div.sub', h('span.agent-tag', agentBadge(ag, true), ag.name), h('span.ellipsis.mono', shortPath(s ? s.cwd : meta.cwd || '', state.home)), modelName ? h('span.ellipsis.hide-mobile', '· ' + modelName) : null)));
     if (s && s.running) hd.appendChild(h('span.dot.run', { title: t('session.working') }));
     const p = state.panel;
     const pbtn = (tab, ic, label) => h('button.icon-btn' + (p.open && p.tab === tab ? '.active' : ''), { title: label, on: { click: () => emit('panel', tab) } }, icon(ic, 17));
@@ -182,7 +197,7 @@ class SessionView {
       { icon: 'download', label: t('session.exportJson'), run: () => download(`session-${this.id}.json`, JSON.stringify(s, null, 2), 'application/json') },
       { icon: 'copy', label: t('session.copyTranscript'), run: () => copyText(sessionToMarkdown(s)).then(() => toast(t('common.copied'), 'success')) },
       { icon: 'hash', label: t('session.copyId'), run: () => copyText(this.id).then(() => toast(t('common.copied'), 'success')) },
-      { icon: 'terminal', label: 'Copy `agy -r` command', run: () => copyText(`cd ${s.cwd} && agy -r ${this.id}`).then(() => toast(t('common.copied'), 'success')) },
+      agentInfo(s.agent).resume ? { icon: 'terminal', label: t('session.copyResume'), hint: agentInfo(s.agent).resume.split(' ')[0], run: () => copyText(`cd ${s.cwd} && ${agentInfo(s.agent).resume.replace('{id}', this.id)}`).then(() => toast(t('common.copied'), 'success')) } : null,
       '-',
       { icon: 'archive', label: meta.archived ? t('session.unarchive') : t('session.archive'), run: () => PATCH('/api/sessions/' + this.id, { archived: !meta.archived }) },
       { icon: 'trash', label: t('session.delete'), danger: true, run: () => emit('delete-session', this.id) },
@@ -373,7 +388,7 @@ class SessionView {
     const mode = state.prefs.timeline;
     const l = toolLabel(p);
     const isEdit = p.kind === 'edit' || /write|edit|replace/.test(p.name || '');
-    const isExec = p.kind === 'execute' || p.name === 'run_command';
+    const isExec = p.kind === 'execute' || p.name === 'run_command' || l.ic === 'terminal';
     let defExp = mode === 'everything' || ((mode === 'detailed') && (isEdit || isExec)) || awaiting;
     if (p.name === 'update_steps') defExp = true;
     const exp = this.overrides.has(p.id) ? this.overrides.get(p.id) : defExp;
@@ -398,7 +413,7 @@ class SessionView {
       }
       if (isExec) {
         const out = outputText(p);
-        body.appendChild(h('pre.out', h('span', { style: { color: 'var(--accent)' } }, '$ ' + (inp.CommandLine || '')), '\n', out || (p.status === 'completed' ? '' : '…')));
+        body.appendChild(h('pre.out', h('span', { style: { color: 'var(--accent)' } }, '$ ' + (inp.CommandLine || inp.command || l.arg || '')), '\n', out || (p.status === 'completed' ? '' : '…')));
         return;
       }
       if (p.name === 'invoke_subagent' || p.name === 'send_message') {
@@ -524,7 +539,7 @@ class SessionView {
     const detail = h('div.perm-detail');
     const items = diffItems(p);
     if (items.length) items.forEach(it => detail.appendChild(renderDiff(it.before, it.after, it.path)));
-    else if ((p.rawInput || {}).CommandLine) detail.appendChild(h('pre.out', '$ ' + p.rawInput.CommandLine));
+    else if ((p.rawInput || {}).CommandLine || (p.rawInput || {}).command) detail.appendChild(h('pre.out', '$ ' + (p.rawInput.CommandLine || p.rawInput.command)));
     else detail.appendChild(h('pre.out', JSON.stringify(p.rawInput || {}, null, 2)));
     const respond = async (optionId, always) => { try { await POST(`/api/sessions/${this.id}/permission`, { permissionId: perm.id, optionId, always }); } catch (e) { toast(e.message, 'error'); } };
     const allow = perm.options.find(o => o.kind === 'allow_once') || perm.options.find(o => /^allow/.test(o.kind));
@@ -545,20 +560,35 @@ class SessionView {
     if (!s) return;
     const pills = h('div.pills'); this.bar.appendChild(pills);
     const bar = { appendChild: el => pills.appendChild(el) };
-    // mode
+    // mode: ACP `modes` API, or a config option of category "mode" (opencode, goose, …)
     const modes = (s.modes && s.modes.availableModes) || [];
-    const mode = modes.find(m => m.id === (s.modes && s.modes.currentModeId));
-    if (modes.length) bar.appendChild(h('button.pill' + (mode && mode.id !== 'default' ? '.on' : ''), { title: (mode && mode.description) || t('prompt.mode'), on: { click: e => menu(e.currentTarget, modes.map(m => ({ icon: m.id === mode?.id ? 'check' : 'zap', label: m.name, hint: '', run: () => this.setMode(m.id) }))) } }, icon(mode && mode.id === 'plan' ? 'list' : 'zap', 13), mode ? mode.name : 'Mode'));
-    // model
+    const modeCfg = !modes.length && cfgBy(s, 'mode');
+    if (modes.length) {
+      const mode = modes.find(m => m.id === (s.modes && s.modes.currentModeId));
+      bar.appendChild(h('button.pill' + (mode && mode.id !== modes[0].id ? '.on' : ''), { title: (mode && mode.description) || t('prompt.mode'), on: { click: e => menu(e.currentTarget, modes.map(m => ({ icon: m.id === mode?.id ? 'check' : 'zap', label: m.name, hint: '', run: () => this.setMode(m.id) }))) } }, icon(mode && mode.id === 'plan' ? 'list' : 'zap', 13), mode ? mode.name : 'Mode'));
+    } else if (modeCfg) {
+      const opts = cfgOptions(modeCfg);
+      bar.appendChild(h('button.pill' + (opts[0] && modeCfg.currentValue !== opts[0].value ? '.on' : ''), { title: modeCfg.name || t('prompt.mode'), on: { click: e => menu(e.currentTarget, opts.map(o => ({ icon: o.value === modeCfg.currentValue ? 'check' : 'zap', label: o.name, hint: (o.description || '').slice(0, 60), run: () => this.setConfig(modeCfg.id, o.value) }))) } }, icon(/plan/i.test(modeCfg.currentValue) ? 'list' : 'zap', 13), cfgName(modeCfg)));
+    }
+    // provider (goose and others expose it as a config option)
+    for (const o of (s.configOptions || []).filter(o => (o.category === 'provider' || o.id === 'provider') && (!o.type || o.type === 'select'))) {
+      bar.appendChild(h('button.pill', { title: o.name || 'Provider', on: { click: () => openConfigPicker(o, v => this.setConfig(o.id, v), { title: o.name }) } }, icon('plug', 13), h('span.ellipsis', { style: { maxWidth: '120px' } }, cfgName(o))));
+    }
+    // model: config option (opencode "provider/model", agy family, goose…) or the ACP models list
+    const modelCfg = cfgBy(s, 'model');
     const model = s.models && s.models.availableModels.find(m => m.modelId === s.models.currentModelId);
-    const fam = (s.configOptions || []).find(o => o.id === 'model');
-    const famName = fam && (fam.options.find(o => o.value === fam.currentValue) || {}).name;
-    bar.appendChild(h('button.pill', { title: t('model.choose'), on: { click: () => openModelPicker(s, id => this.setModel(id)) } }, icon('cpu', 13), h('span.ellipsis', { style: { maxWidth: '160px' } }, famName || (model ? model.name : 'Model'))));
-    // thinking level
-    const lvl = (s.configOptions || []).find(o => o.id === 'thought_level');
+    if (modelCfg) bar.appendChild(h('button.pill', { title: t('model.choose'), on: { click: () => openConfigPicker(modelCfg, v => this.setConfig(modelCfg.id, v), { title: t('model.choose') }) } }, icon('cpu', 13), h('span.ellipsis', { style: { maxWidth: '170px' } }, cfgName(modelCfg) || 'Model')));
+    else if (s.models && s.models.availableModels.length) bar.appendChild(h('button.pill', { title: t('model.choose'), on: { click: () => openModelPicker(s, id => this.setModel(id)) } }, icon('cpu', 13), h('span.ellipsis', { style: { maxWidth: '170px' } }, model ? model.name : 'Model')));
+    // thinking / effort level
+    const lvl = cfgBy(s, 'thought_level');
     if (lvl) {
-      const curL = lvl.options.find(o => o.value === lvl.currentValue);
-      bar.appendChild(h('button.pill', { title: t('prompt.thinking'), on: { click: e => menu(e.currentTarget, lvl.options.map(o => ({ icon: o.value === lvl.currentValue ? 'check' : 'brain', label: o.name, run: () => this.setConfig('thought_level', o.value) }))) } }, icon('brain', 13), h('span.hide-mobile', curL ? curL.name : lvl.currentValue), h('span.show-mobile', (curL ? curL.name : '').slice(0, 1))));
+      const name = cfgName(lvl);
+      bar.appendChild(h('button.pill', { title: lvl.name || t('prompt.thinking'), on: { click: e => menu(e.currentTarget, cfgOptions(lvl).map(o => ({ icon: o.value === lvl.currentValue ? 'check' : 'brain', label: o.name, run: () => this.setConfig(lvl.id, o.value) }))) } }, icon('brain', 13), h('span.hide-mobile', name), h('span.show-mobile', name.slice(0, 1).toUpperCase())));
+    }
+    // any other select option the agent exposes
+    const shown = new Set(['mode', 'model', 'thought_level', 'provider']);
+    for (const o of (s.configOptions || []).filter(o => (!o.type || o.type === 'select') && !shown.has(o.category) && !shown.has(o.id) && o !== modeCfg)) {
+      bar.appendChild(h('button.pill', { title: o.description || o.name, on: { click: e => menu(e.currentTarget, cfgOptions(o).map(x => ({ icon: x.value === o.currentValue ? 'check' : 'settings', label: x.name, run: () => this.setConfig(o.id, x.value) }))) } }, icon('settings', 13), h('span.ellipsis', { style: { maxWidth: '110px' } }, `${o.name}: ${cfgName(o)}`)));
     }
     // auto-accept
     bar.appendChild(h('button.pill' + (s.autoApprove ? '.warn' : ''), { title: t('prompt.autoAccept'), on: { click: () => this.toggleAuto() } }, icon('shield', 13), s.autoApprove ? h('span.hide-mobile', 'Auto') : null));
@@ -595,16 +625,23 @@ class SessionView {
   async setModel(id) { try { await POST(`/api/sessions/${this.id}/model`, { modelId: id }); } catch (e) { toast(e.message, 'error'); } }
   async setConfig(cid, v) { try { await POST(`/api/sessions/${this.id}/config`, { configId: cid, value: v }); } catch (e) { toast(e.message, 'error'); } }
   cycleMode(dir = 1) {
-    const s = this.s; const modes = (s && s.modes && s.modes.availableModes) || []; if (!modes.length) return;
-    const i = modes.findIndex(m => m.id === s.modes.currentModeId);
-    const next = modes[(i + dir + modes.length) % modes.length];
-    this.setMode(next.id); toast(`${t('prompt.mode')}: ${next.name}`);
+    const s = this.s; if (!s) return;
+    const modes = (s.modes && s.modes.availableModes) || [];
+    if (modes.length) {
+      const i = modes.findIndex(m => m.id === s.modes.currentModeId);
+      const next = modes[(i + dir + modes.length) % modes.length];
+      this.setMode(next.id); toast(`${t('prompt.mode')}: ${next.name}`); return;
+    }
+    const mc = cfgBy(s, 'mode'); if (!mc) return;
+    const opts = cfgOptions(mc); const i = opts.findIndex(o => o.value === mc.currentValue);
+    const next = opts[(i + dir + opts.length) % opts.length];
+    if (next) { this.setConfig(mc.id, next.value); toast(`${t('prompt.mode')}: ${next.name}`); }
   }
   cycleEffort() {
-    const s = this.s; const lvl = s && (s.configOptions || []).find(o => o.id === 'thought_level'); if (!lvl) return;
-    const i = lvl.options.findIndex(o => o.value === lvl.currentValue);
-    const next = lvl.options[(i + 1) % lvl.options.length];
-    this.setConfig('thought_level', next.value); toast(`${t('prompt.thinking')}: ${next.name}`);
+    const s = this.s; const lvl = s && cfgBy(s, 'thought_level'); if (!lvl) return;
+    const opts = cfgOptions(lvl); const i = opts.findIndex(o => o.value === lvl.currentValue);
+    const next = opts[(i + 1) % opts.length];
+    this.setConfig(lvl.id, next.value); toast(`${t('prompt.thinking')}: ${next.name}`);
   }
   async cancel() { try { await POST(`/api/sessions/${this.id}/cancel`); } catch (e) { toast(e.message, 'error'); } }
 

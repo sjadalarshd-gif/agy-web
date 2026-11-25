@@ -12,7 +12,7 @@ export const DEFAULT_PREFS = {
   theme: 'agy', scheme: 'system', fontSize: 14, uiFont: '', codeFont: '',
   timeline: 'detailed', enterSend: !isTouch, followup: 'queue', terminalPlacement: 'side',
   notify: { done: true, perm: true, error: true }, sound: { done: true, perm: true, error: true }, desktop: false,
-  wakeLock: true, vibrate: true,
+  wakeLock: true, vibrate: true, defaultAgent: '', agentDefaults: {}, agentFilter: '',
   keybinds: {}, defaultMode: '', defaultModel: '', panelWidth: '', sidebar: true, collapsed: {}, showArchived: false,
   lastProject: '',
 };
@@ -25,6 +25,7 @@ export const state = {
   prefs: loadPrefs(),
   boot: null, home: '',
   projects: [], sessions: [], sessionsLoaded: false,
+  agents: [],               // ACP backends (agy, opencode, gemini, …) with status
   data: new Map(),          // sessionId -> reducer state
   activeId: null, activeProject: null,
   acp: 'starting', connected: false,
@@ -56,6 +57,19 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => appl
 
 export function activeSession() { return state.activeId ? state.data.get(state.activeId) : null; }
 export function projectOf(cwd) { return state.projects.find(p => p.path === cwd); }
+
+// ---- agents ----
+export function agentInfo(id) { return state.agents.find(a => a.id === id) || { id: id || 'agy', name: id || 'agy', color: '#94a3b8' }; }
+export function usableAgents() { return state.agents.filter(a => a.enabled && a.installed); }
+export function defaultAgentId() {
+  const u = usableAgents();
+  const want = state.prefs.defaultAgent || (state.boot && state.boot.defaultAgent);
+  return (u.find(a => a.id === want) || u[0] || { id: 'agy' }).id;
+}
+export function sessionAgent(id) {
+  const s = state.data.get(id); if (s && s.agent) return s.agent;
+  const m = state.sessions.find(x => x.id === id); return (m && m.agent) || 'agy';
+}
 
 // All known project directories: saved projects + cwd of any session.
 export function allProjects() {

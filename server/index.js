@@ -14,8 +14,9 @@ const fsp = fs.promises;
 const { spawn, execFile } = require('child_process');
 const { URL } = require('url');
 const { WebSocketServer } = require('ws');
-const { AcpClient } = require('./acp');
 const { Sessions, AGY_DIR } = require('./sessions');
+const { Agents } = require('./agents');
+const { Extensions } = require('./extensions');
 
 // ---------------- config ----------------
 const argv = process.argv.slice(2);
@@ -27,7 +28,16 @@ function flag(name, def) {
   return v;
 }
 if (flag('help')) {
-  console.log('agy-web [--port 4097] [--hostname 127.0.0.1] [--no-auth] [--password PASS] [--dir PROJECT] [--open]');
+  console.log(`agy-web [options]
+  --port 4097            listen port (env AGY_WEB_PORT)
+  --hostname 127.0.0.1   bind address, 0.0.0.0 for LAN/server (env AGY_WEB_HOST)
+  --password PASS        server password (env AGY_WEB_PASSWORD, default: generated)
+  --no-auth              disable the password (only on trusted networks)
+  --tls-cert FILE --tls-key FILE   serve HTTPS directly (env AGY_WEB_TLS_CERT / AGY_WEB_TLS_KEY)
+  --trust-proxy          use X-Forwarded-For / -Proto from a reverse proxy (env AGY_WEB_TRUST_PROXY=1)
+  --cors ORIGINS         extra allowed origins, comma separated (env AGY_WEB_CORS)
+  --dir PROJECT          add a project directory
+  --open                 open the browser (Termux)`);
   process.exit(0);
 }
 const HOME = os.homedir();
@@ -43,14 +53,28 @@ const PORT = parseInt(flag('port', process.env.AGY_WEB_PORT || config.port || 40
 const HOST = flag('hostname', process.env.AGY_WEB_HOST || config.hostname || '127.0.0.1');
 const PASSWORD = String(flag('password', process.env.AGY_WEB_PASSWORD || config.password));
 const NO_AUTH = !!flag('no-auth', process.env.AGY_WEB_NO_AUTH === '1' || config.noAuth);
+const TLS_CERT = flag('tls-cert', process.env.AGY_WEB_TLS_CERT || config.tlsCert || '');
+const TLS_KEY = flag('tls-key', process.env.AGY_WEB_TLS_KEY || config.tlsKey || '');
+const TRUST_PROXY = !!flag('trust-proxy', process.env.AGY_WEB_TRUST_PROXY === '1' || config.trustProxy);
+// Origins allowed to call the API cross-origin with a bearer token (the mobile app's WebView).
+const CORS_ORIGINS = new Set(['capacitor://localhost', 'https://localhost', 'ionic://localhost']
+  .concat(String(flag('cors', process.env.AGY_WEB_CORS || config.cors || '')).split(',').map(s => s.trim()).filter(s => s && s !== 'true')));
 const PUBLIC = path.join(__dirname, '..', 'public');
 const NM = path.join(__dirname, '..', 'node_modules');
 const VERSION = require('../package.json').version;
 
-const acp = new AcpClient({ cwd: HOME });
-const sessions = new Sessions(acp, DATA_DIR);
+const sessions = new Sessions(DATA_DIR);
+const agents = new Agents({ state: sessions.state, save: () => sessions.save(), cwd: HOME, version: VERSION });
+const extensions = new Extensions({ state: sessions.state, save: () => sessions.save() });
+sessions.attach(agents, extensions);
 const startDir = flag('dir', null);
 if (startDir && startDir !== true) sessions.addProject(path.resolve(String(startDir)));
+function overallStatus() {
+  const st = agents.enabledIds().map(id => (agents.clients.get(id) || {}).status || 'stopped');
+  if (st.includes('ready')) return 'ready';
+  if (st.includes('starting')) return 'starting';
+  return st.length ? 'error' : 'stopped';
+}
 
 // ---------------- auth ----------------
 const TOKEN = crypto.createHmac('sha256', config.secret).update(PASSWORD).digest('hex');
@@ -65,14 +89,15 @@ function authed(req, url) {
     const [, pw] = Buffer.from(h.slice(6), 'base64').toString().split(':');
     if (pw && safeEq(pw, PASSWORD)) return true;
   }
-  if (h.startsWith('Bearer ') && safeEq(h.slice(7), PASSWORD)) return true;
+  if (h.startsWith('Bearer ') && (safeEq(h.slice(7), PASSWORD) || safeEq(h.slice(7), TOKEN))) return true;
   if (url && url.searchParams.get('token') && safeEq(url.searchParams.get('token'), TOKEN)) return true;
   return false;
 }
-const COOKIE = `agyweb=${TOKEN}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${60 * 60 * 24 * 365}`;
+const isHttps = req => !!(req.socket && req.socket.encrypted) || (TRUST_PROXY && /^https/i.test(String(req.headers['x-forwarded-proto'] || '')));
+const cookieFor = req => `agyweb=${TOKEN}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${60 * 60 * 24 * 365}${isHttps(req) ? '; Secure' : ''}`;
 // 10 wrong passwords within 10 minutes → that IP is locked out for 10 minutes.
 const loginFails = new Map(); // ip -> {n, first, until}
-const clientIp = req => (req.socket && req.socket.remoteAddress) || '?';
+const clientIp = req => (TRUST_PROXY && String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()) || (req.socket && req.socket.remoteAddress) || '?';
 function loginBlocked(ip) { const f = loginFails.get(ip); return !!(f && f.until && f.until > Date.now()); }
 function loginFailed(ip) {
   const now = Date.now();
@@ -148,18 +173,7 @@ function run(cmd, args, opts = {}) {
   });
 }
 const stripAnsi = s => s.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '').replace(/\r/g, '');
-const VENDOR = {
-  'marked.js': 'marked/lib/marked.umd.js',
-  'purify.js': 'dompurify/dist/purify.min.js',
-  'highlight.js': '@highlightjs/cdn-assets/highlight.min.js',
-  'hljs-dark.css': '@highlightjs/cdn-assets/styles/github-dark.min.css',
-  'hljs-light.css': '@highlightjs/cdn-assets/styles/github.min.css',
-  'xterm.js': '@xterm/xterm/lib/xterm.js',
-  'xterm.css': '@xterm/xterm/css/xterm.css',
-  'xterm-fit.js': '@xterm/addon-fit/lib/addon-fit.js',
-  'xterm-links.js': '@xterm/addon-web-links/lib/addon-web-links.js',
-  'diff.js': 'diff/dist/diff.min.js',
-};
+const VENDOR = require('./vendor');
 
 // ---------------- file search ----------------
 const IGNORE = new Set(['.git', 'node_modules', '.next', 'dist', 'build', '.cache', '__pycache__', '.venv', 'venv', '.gradle', '.dart_tool', 'target', '.idea', '.turbo', 'coverage', '.pytest_cache']);
@@ -208,7 +222,11 @@ sessions.on('update', (id, update) => broadcast('update', { id, update }));
 sessions.on('list', () => broadcast('list', {}));
 sessions.on('projects', () => broadcast('projects', sessions.state.projects));
 sessions.on('attention', (id, kind, text) => broadcast('attention', { id, kind, text }));
-acp.on('status', (status, detail) => broadcast('acp', { status, detail }));
+// agent status changes → one coalesced 'agents' event (+ legacy 'acp' overall status)
+let agentsT = null;
+function pushAgents() { if (agentsT) return; agentsT = setTimeout(() => { agentsT = null; broadcast('agents', agents.list()); broadcast('acp', { status: overallStatus() }); }, 150); }
+agents.on('status', pushAgents);
+agents.on('changed', () => { pushAgents(); broadcast('list', {}); });
 setInterval(() => { for (const c of clients) { try { c.write(': ping\n\n'); } catch (_) {} } }, 25000);
 
 // ---------------- terminals ----------------
@@ -217,7 +235,7 @@ let termSeq = 0;
 function createTerm(cwd, rows, cols) {
   const id = 't' + (++termSeq) + '-' + Date.now().toString(36);
   const env = Object.assign({}, process.env); for (const k of Object.keys(env)) if (k.startsWith('ANTIGRAVITY_')) delete env[k];
-  const shell = sessions.state.settings.terminalShell || process.env.SHELL || '/data/data/com.termux/files/usr/bin/bash';
+  const shell = sessions.state.settings.terminalShell || process.env.SHELL || ['/data/data/com.termux/files/usr/bin/bash', '/bin/bash', '/bin/sh'].find(f => fs.existsSync(f));
   const proc = spawn('python3', [path.join(__dirname, 'pty-bridge.py'), cwd, shell, String(rows || 24), String(cols || 80)], { cwd, env, stdio: ['pipe', 'pipe', 'pipe', 'pipe'] });
   const t = { id, cwd, title: path.basename(cwd), proc, buf: '', sockets: new Set(), exited: false, createdAt: Date.now() };
   proc.stdout.on('data', d => {
@@ -242,7 +260,9 @@ function listTerms() { return [...terms.values()].map(t => ({ id: t.id, cwd: t.c
 let infoCache = null;
 async function getInfo(force) {
   if (infoCache && !force && Date.now() - infoCache.at < 60000) return infoCache.data;
-  const [ver, mcp, plugins] = await Promise.all([run('agy', ['--version']), run('agy', ['mcp', 'list']), run('agy', ['plugin', 'list'])]);
+  const hasAgy = agents.installed('agy');
+  const none = { stdout: '', stderr: '' };
+  const [ver, mcp, plugins] = hasAgy ? await Promise.all([run('agy', ['--version']), run('agy', ['mcp', 'list']), run('agy', ['plugin', 'list'])]) : [none, none, none];
   const skills = [];
   const skillDirs = [path.join(HOME, '.agents', 'skills'), path.join(AGY_DIR, 'skills'), path.join(AGY_DIR, 'builtin', 'skills')];
   for (const d of skillDirs) {
@@ -260,11 +280,13 @@ async function getInfo(force) {
     }
   }
   let settings = {}; try { settings = JSON.parse(fs.readFileSync(path.join(AGY_DIR, 'settings.json'), 'utf8')); } catch (_) {}
+  const ac = agents.clients.get('agy');
   const data = {
     version: VERSION, agyVersion: stripAnsi(ver.stdout).trim(), home: HOME, agyDir: AGY_DIR, dataDir: DATA_DIR,
-    hostname: HOST, port: PORT, platform: process.platform, node: process.version,
-    mcp: stripAnsi(mcp.stdout + mcp.stderr).trim(), plugins: stripAnsi(plugins.stdout + plugins.stderr).trim(),
-    skills, agySettings: settings, acp: { status: acp.status, agentInfo: acp.initResult && acp.initResult.agentInfo, authMethods: acp.initResult && acp.initResult.authMethods, capabilities: acp.initResult && acp.initResult.agentCapabilities, stderr: acp.stderrTail.slice(-1500) },
+    hostname: HOST, port: PORT, platform: process.platform, node: process.version, tls: !!(TLS_CERT && TLS_KEY), auth: !NO_AUTH,
+    hasAgy, mcp: stripAnsi(mcp.stdout + mcp.stderr).trim(), plugins: stripAnsi(plugins.stdout + plugins.stderr).trim(),
+    skills, agySettings: settings, agents: agents.list(),
+    acp: ac ? { status: ac.status, agentInfo: ac.initResult && ac.initResult.agentInfo, authMethods: ac.initResult && ac.initResult.authMethods, capabilities: ac.initResult && ac.initResult.agentCapabilities, stderr: ac.stderrTail.slice(-1500) } : { status: 'stopped' },
   };
   infoCache = { at: Date.now(), data };
   return data;
@@ -279,14 +301,38 @@ function route(method, pattern, fn) {
 }
 function ok(v) { return v === undefined ? { ok: true } : v; }
 
-route('GET', '/api/health', async () => ({ ok: true, version: VERSION, acp: acp.status }));
+route('GET', '/api/health', async () => ({ ok: true, version: VERSION, acp: overallStatus() }));
 route('GET', '/api/bootstrap', async () => ({
-  version: VERSION, home: HOME, acp: acp.status, projects: sessions.state.projects, settings: sessions.state.settings,
-  terminals: listTerms(), tier: acp.initResult && acp.initResult._meta, auth: !NO_AUTH,
+  version: VERSION, home: HOME, acp: overallStatus(), projects: sessions.state.projects, settings: sessions.state.settings,
+  terminals: listTerms(), auth: !NO_AUTH, agents: agents.list(), defaultAgent: agents.defaultAgent(),
 }));
 route('GET', '/api/info', async (req, url) => getInfo(url.searchParams.get('force') === '1'));
-route('POST', '/api/acp/restart', async () => { acp.restart(); return ok(); });
-route('GET', '/api/acp/log', async () => ({ stderr: acp.stderrTail }));
+route('POST', '/api/acp/restart', async () => { for (const id of agents.enabledIds()) agents.restart(id); return ok(); });
+route('GET', '/api/acp/log', async () => { const c = agents.clients.get('agy'); return { stderr: c ? c.stderrTail : '' }; });
+
+// agents (ACP backends)
+route('GET', '/api/agents', async () => agents.list());
+route('POST', '/api/agents', async (req, url, body) => { const id = agents.addCustom(body); return { id }; });
+route('PATCH', '/api/agents/:id', async (req, url, body, p) => { agents.update(p.id, body || {}); return agents.list().find(a => a.id === p.id); });
+route('DELETE', '/api/agents/:id', async (req, url, body, p) => { agents.removeCustom(p.id); return ok(); });
+route('POST', '/api/agents/:id/restart', async (req, url, body, p) => { agents.restart(p.id); return ok(); });
+route('POST', '/api/agents/:id/stop', async (req, url, body, p) => { agents.stop(p.id); return ok(); });
+route('GET', '/api/agents/:id/log', async (req, url, body, p) => { const c = agents.clients.get(p.id); return { stderr: c ? c.stderrTail : '' }; });
+// agent-native MCP listing (read-only), for agents that have such a command
+const NATIVE_MCP = { agy: ['mcp', 'list'], opencode: ['mcp', 'list'], gemini: ['mcp', 'list'], qwen: ['mcp', 'list'], claude: null };
+route('GET', '/api/agents/:id/mcp', async (req, url, body, p) => {
+  const d = agents.def(p.id); const args = NATIVE_MCP[p.id];
+  if (!d || !args || !agents.installed(p.id)) return { output: '' };
+  const bin = p.id === 'claude' ? 'claude' : d.command;
+  const r = await run(bin, args, { timeout: 30000 });
+  return { output: stripAnsi(r.stdout + r.stderr).trim() };
+});
+
+// shared MCP extensions (injected into every session of every agent)
+route('GET', '/api/extensions', async () => extensions.list());
+route('POST', '/api/extensions', async (req, url, body) => ({ id: extensions.addCustom(body || {}) }));
+route('PATCH', '/api/extensions/:id', async (req, url, body, p) => { extensions.update(p.id, body || {}); return extensions.list().find(x => x.id === p.id); });
+route('DELETE', '/api/extensions/:id', async (req, url, body, p) => { extensions.remove(p.id); return ok(); });
 
 // projects
 route('GET', '/api/projects', async () => sessions.state.projects);
@@ -310,11 +356,11 @@ route('GET', '/api/sessions', async (req, url) => {
   return cwd ? list.filter(s => s.cwd === cwd) : list;
 });
 route('POST', '/api/sessions', async (req, url, body) => {
-  const s = await sessions.create(body.cwd, { model: body.model, mode: body.mode });
+  const s = await sessions.create(body.cwd, { agent: body.agent, model: body.model, mode: body.mode });
   if (body.prompt && body.prompt.length) sessions.prompt(s.id, body.prompt).catch(() => {});
   return s;
 });
-route('GET', '/api/sessions/:id', async (req, url, body, p) => sessions.ensureLoaded(p.id, url.searchParams.get('cwd') || undefined));
+route('GET', '/api/sessions/:id', async (req, url, body, p) => sessions.ensureLoaded(p.id, url.searchParams.get('cwd') || undefined, url.searchParams.get('agent') || undefined));
 route('PATCH', '/api/sessions/:id', async (req, url, body, p) => { sessions.setMeta(p.id, body); if (body.title !== undefined) sessions.emitUpdate(p.id, { sessionUpdate: 'x_meta', meta: { customTitle: body.title } }); return ok(); });
 route('DELETE', '/api/sessions/:id', async (req, url, body, p) => { await sessions.remove(p.id); return ok(); });
 route('POST', '/api/sessions/:id/prompt', async (req, url, body, p) => sessions.prompt(p.id, body.prompt || [{ type: 'text', text: String(body.text || '') }], { steer: !!body.steer }));
@@ -418,17 +464,36 @@ route('GET', '/api/agy/changelog', async () => { const r = await run('agy', ['ch
 
 // ---------------- server ----------------
 const LOGIN_HTML = fs.readFileSync(path.join(PUBLIC, 'login.html'), 'utf8');
-const server = http.createServer(async (req, res) => {
+const SECURITY_HEADERS = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'SAMEORIGIN' };
+async function handler(req, res) {
   let url;
   try { url = new URL(req.url, 'http://localhost'); } catch (_) { return send(res, 400, 'bad url'); }
   const p = url.pathname;
+  for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
+
+  // CORS for the mobile app (token auth only — cookies are never accepted cross-origin)
+  const origin = req.headers.origin;
+  if (origin && CORS_ORIGINS.has(origin) && p.startsWith('/api/')) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Max-Age', '600');
+    if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
+  }
+  if (p === '/api/health') return send(res, 200, { ok: true, version: VERSION, acp: overallStatus() });
 
   // login (with brute-force throttling per client IP)
-  if (p === '/api/login' && req.method === 'POST') {
+  if ((p === '/api/login' || p === '/api/auth/token') && req.method === 'POST') {
     const ip = clientIp(req);
     if (loginBlocked(ip)) return send(res, 429, { error: 'Too many attempts, try again later' });
     const body = await readBody(req).catch(() => ({}));
-    if (body.password && safeEq(body.password, PASSWORD)) { loginFails.delete(ip); res.writeHead(200, { 'Set-Cookie': COOKIE, 'Content-Type': 'application/json' }); return res.end('{"ok":true}'); }
+    if (NO_AUTH || (body.password && safeEq(body.password, PASSWORD))) {
+      loginFails.delete(ip);
+      // /api/auth/token: for apps (bearer token, no cookie); /api/login: browser cookie
+      if (p === '/api/auth/token') return send(res, 200, { token: NO_AUTH ? '' : TOKEN, version: VERSION, auth: !NO_AUTH });
+      res.writeHead(200, { 'Set-Cookie': cookieFor(req), 'Content-Type': 'application/json' }); return res.end('{"ok":true}');
+    }
     loginFailed(ip);
     return send(res, 401, { error: 'Wrong password' });
   }
@@ -437,7 +502,7 @@ const server = http.createServer(async (req, res) => {
     if (!loginBlocked(ip) && safeEq(url.searchParams.get('key'), PASSWORD)) {
       loginFails.delete(ip);
       url.searchParams.delete('key');
-      res.writeHead(302, { 'Set-Cookie': COOKIE, Location: url.pathname + (url.search || '') + (url.hash || '') });
+      res.writeHead(302, { 'Set-Cookie': cookieFor(req), Location: url.pathname + (url.search || '') + (url.hash || '') });
       return res.end();
     }
     loginFailed(ip);
@@ -451,7 +516,8 @@ const server = http.createServer(async (req, res) => {
 
   if (p === '/api/events') {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
-    res.write(`event: hello\ndata: ${JSON.stringify({ acp: acp.status, version: VERSION })}\n\n`);
+    res.write(`event: hello\ndata: ${JSON.stringify({ acp: overallStatus(), version: VERSION })}\n\n`);
+    res.write(`event: agents\ndata: ${JSON.stringify(agents.list())}\n\n`);
     clients.add(res);
     req.on('close', () => clients.delete(res));
     return;
@@ -486,7 +552,11 @@ const server = http.createServer(async (req, res) => {
   if (!f.startsWith(PUBLIC)) return send(res, 403, 'Forbidden');
   if (p === '/' || !path.extname(p)) f = path.join(PUBLIC, 'index.html');
   return serveAsset(req, res, f, p === '/sw.js' ? { 'Service-Worker-Allowed': '/' } : null);
-});
+}
+let server;
+if (TLS_CERT && TLS_KEY && TLS_CERT !== true && TLS_KEY !== true) {
+  server = require('https').createServer({ cert: fs.readFileSync(String(TLS_CERT)), key: fs.readFileSync(String(TLS_KEY)) }, handler);
+} else server = http.createServer(handler);
 
 // websocket terminals
 const wss = new WebSocketServer({ noServer: true });
@@ -511,25 +581,37 @@ server.on('upgrade', (req, socket, head) => {
   });
 });
 
-acp.on('stderr', d => { if (process.env.AGY_WEB_DEBUG) process.stderr.write('[agy] ' + d); });
-acp.start().catch(e => console.error('[agy-web] failed to start agy acp:', e.message));
+// start the enabled agents in the background so the first session opens quickly
+for (const id of agents.enabledIds()) {
+  try {
+    const c = agents.client(id);
+    c.on('stderr', d => { if (process.env.AGY_WEB_DEBUG) process.stderr.write(`[${id}] ` + d); });
+    c.start().catch(e => console.error(`[agy-web] failed to start ${id}:`, e.message));
+  } catch (e) { console.error('[agy-web]', e.message); }
+}
 
 server.listen(PORT, HOST, () => {
   try { fs.writeFileSync(path.join(DATA_DIR, 'server.pid'), String(process.pid)); } catch (_) {}
   const shown = HOST === '0.0.0.0' ? '127.0.0.1' : HOST;
-  console.log(`agy-web ${VERSION} listening on http://${shown}:${PORT}`);
+  const scheme = TLS_CERT && TLS_KEY && TLS_CERT !== true ? 'https' : 'http';
+  console.log(`agy-web ${VERSION} listening on ${scheme}://${shown}:${PORT}`);
+  console.log(`agents: ${agents.enabledIds().join(', ') || 'none enabled'}`);
+  const loopback = HOST === '127.0.0.1' || HOST === 'localhost' || HOST === '::1';
+  if (NO_AUTH && !loopback) console.warn('WARNING: --no-auth on a non-loopback address: anyone on the network can run agents and shell commands on this machine.');
+  if (!loopback && scheme === 'http') console.warn('NOTE: serving plain HTTP on the network. Put it behind HTTPS (reverse proxy or --tls-cert/--tls-key) for anything beyond a trusted LAN.');
   if (!NO_AUTH) {
     console.log(`server password ${PASSWORD}`);
-    console.log(`open: http://${shown}:${PORT}/?key=${encodeURIComponent(PASSWORD)}`);
+    console.log(`open: ${scheme}://${shown}:${PORT}/?key=${encodeURIComponent(PASSWORD)}`);
   }
-  if (flag('open')) spawn('termux-open-url', [`http://${shown}:${PORT}/` + (NO_AUTH ? '' : `?key=${encodeURIComponent(PASSWORD)}`)], { stdio: 'ignore', detached: true }).on('error', () => {});
+  if (flag('open')) spawn('termux-open-url', [`${scheme}://${shown}:${PORT}/` + (NO_AUTH ? '' : `?key=${encodeURIComponent(PASSWORD)}`)], { stdio: 'ignore', detached: true }).on('error', () => {});
 });
 
 function shutdown() {
   try { sessions.flushSnapshots(); } catch (_) {}
-  acp.stop();
+  agents.stopAll();
   for (const t of terms.values()) try { t.proc.kill(); } catch (_) {}
-  process.exit(0);
+  server.close();
+  setTimeout(() => process.exit(0), 300).unref();
 }
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);

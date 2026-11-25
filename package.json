@@ -1,14 +1,45 @@
 {
   "name": "agy-web",
-  "version": "1.0.0",
-  "description": "Web UI for the Antigravity CLI (agy) — an opencode-serve style interface over ACP",
+  "version": "2.0.0",
+  "description": "One web & mobile UI for every ACP coding agent — Antigravity, OpenCode, Gemini CLI, Claude Code, Codex, Qwen Code, Goose, Kimi — with shared MCP extensions",
   "main": "server/index.js",
   "bin": {
     "agy-web": "bin/agy-web"
   },
   "scripts": {
-    "start": "node server/index.js"
+    "start": "node server/index.js",
+    "serve:lan": "node server/index.js --hostname 0.0.0.0",
+    "check": "node scripts/check.js",
+    "build:web": "node scripts/build-web.js",
+    "test": "node scripts/check.js"
   },
+  "files": [
+    "bin/",
+    "server/",
+    "public/",
+    "scripts/",
+    "deploy/",
+    "docs/",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "acp",
+    "agent-client-protocol",
+    "coding-agent",
+    "opencode",
+    "antigravity",
+    "gemini-cli",
+    "claude-code",
+    "codex",
+    "mcp",
+    "termux",
+    "web-ui"
+  ],
   "license": "MIT",
   "dependencies": {
     "@highlightjs/cdn-assets": "^11.12.0",
