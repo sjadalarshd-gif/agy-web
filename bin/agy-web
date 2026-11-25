@@ -13,7 +13,7 @@ case "$cmd" in
     if running; then echo "agy-web already running (pid $(cat "$PIDF")) → $(url)"; exit 0; fi
     command -v termux-wake-lock >/dev/null && termux-wake-lock
     cd "$HOME" && $(command -v setsid) nohup node "$DIR/server/index.js" --port "$PORT" "$@" >>"$LOG" 2>&1 &
-    echo $! > "$PIDF"
+    sleep 0.5
     for i in $(seq 1 30); do sleep 0.3; curl -s "http://127.0.0.1:$PORT/api/health" -o /dev/null -w '' 2>/dev/null && break; done
     echo "agy-web started (pid $(cat "$PIDF"))"; echo "open: $(url)" ;;
   stop) if running; then kill "$(cat "$PIDF")"; rm -f "$PIDF"; echo stopped; else echo "not running"; fi ;;

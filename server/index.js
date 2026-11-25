@@ -457,6 +457,7 @@ acp.on('stderr', d => { if (process.env.AGY_WEB_DEBUG) process.stderr.write('[ag
 acp.start().catch(e => console.error('[agy-web] failed to start agy acp:', e.message));
 
 server.listen(PORT, HOST, () => {
+  try { fs.writeFileSync(path.join(DATA_DIR, 'server.pid'), String(process.pid)); } catch (_) {}
   const shown = HOST === '0.0.0.0' ? '127.0.0.1' : HOST;
   console.log(`agy-web ${VERSION} listening on http://${shown}:${PORT}`);
   if (!NO_AUTH) {
