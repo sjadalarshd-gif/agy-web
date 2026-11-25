@@ -264,6 +264,9 @@ const PAGES = {
       settingRow(t('settings.notifyPerm'), '', sw(p.sound.perm, v => setS('perm', v))),
       settingRow(t('settings.notifyError'), '', sw(p.sound.error, v => setS('error', v))),
       h('div', { style: { marginTop: '12px' } }, h('button.btn', { on: { click: () => emit('test-sound') } }, icon('bell', 15), 'Test sound')),
+      h('div.section-title', { style: { marginTop: '18px' } }, t('settings.mobile')),
+      settingRow(t('settings.wakeLock'), t('settings.wakeLockDesc'), sw(p.wakeLock, v => setPref('wakeLock', v))),
+      settingRow(t('settings.vibrate'), t('settings.vibrateDesc'), sw(p.vibrate, v => setPref('vibrate', v))),
     );
   },
   shortcuts(el) {

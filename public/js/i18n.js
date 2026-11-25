@@ -92,6 +92,9 @@ const en = {
   'status.connected': 'Connected', 'status.disconnected': 'Disconnected', 'status.starting': 'Starting agy…', 'status.ready': 'agy ready', 'status.error': 'agy error',
   'tool.running': 'Running', 'tool.completed': 'Completed', 'tool.failed': 'Failed', 'tool.pending': 'Waiting',
   'msg.copy': 'Copy message', 'msg.edit': 'Edit & resend', 'msg.prev': 'Previous message', 'msg.next': 'Next message',
+  'msg.resend': 'Send again',
+  'settings.mobile': 'Mobile', 'settings.wakeLock': 'Keep screen on while the agent works', 'settings.wakeLockDesc': 'Prevents the phone from sleeping during a running turn',
+  'settings.vibrate': 'Vibrate on alerts', 'settings.vibrateDesc': 'Short vibration for permission requests, errors and finished turns',
   'home.start': 'Start a new session', 'home.pickProject': 'Pick a project to start',
   'shortcuts.title': 'Keyboard shortcuts',
 };
@@ -188,6 +191,9 @@ const ar = {
   'status.connected': 'متصل', 'status.disconnected': 'غير متصل', 'status.starting': 'جارِ تشغيل agy…', 'status.ready': 'agy جاهز', 'status.error': 'خطأ في agy',
   'tool.running': 'قيد التشغيل', 'tool.completed': 'مكتمل', 'tool.failed': 'فشل', 'tool.pending': 'بانتظار',
   'msg.copy': 'نسخ الرسالة', 'msg.edit': 'تعديل وإعادة إرسال', 'msg.prev': 'الرسالة السابقة', 'msg.next': 'الرسالة التالية',
+  'msg.resend': 'إرسال مرة أخرى',
+  'settings.mobile': 'الهاتف', 'settings.wakeLock': 'إبقاء الشاشة مضاءة أثناء عمل الوكيل', 'settings.wakeLockDesc': 'يمنع الهاتف من السكون أثناء تنفيذ المهمة',
+  'settings.vibrate': 'الاهتزاز عند التنبيهات', 'settings.vibrateDesc': 'اهتزاز قصير عند طلب إذن أو حدوث خطأ أو انتهاء المهمة',
   'home.start': 'ابدأ جلسة جديدة', 'home.pickProject': 'اختر مشروعاً للبدء',
   'shortcuts.title': 'اختصارات لوحة المفاتيح',
 };

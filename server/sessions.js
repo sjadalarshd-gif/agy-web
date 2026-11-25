@@ -84,7 +84,19 @@ class Sessions extends EventEmitter {
   }
   _snapFile(id) { return path.join(this.dataDir, 'snapshots', id.replace(/[^a-zA-Z0-9_-]/g, '') + '.json'); }
   _loadSnap(id) { const s = readJSON(this._snapFile(id), null) || { baseline: {}, tools: {} }; this.snapshots.set(id, s); return s; }
-  _saveSnap(id) { try { writeJSON(this._snapFile(id), this.snapshots.get(id)); } catch (_) {} }
+  // Snapshots live in memory; disk writes are debounced so a burst of edit tool
+  // calls doesn't rewrite (possibly multi-MB) JSON synchronously each time.
+  _saveSnap(id) {
+    this.snapTimers = this.snapTimers || new Map();
+    if (this.snapTimers.has(id)) return;
+    this.snapTimers.set(id, setTimeout(() => this._writeSnap(id), 400));
+  }
+  _writeSnap(id) {
+    const t = this.snapTimers && this.snapTimers.get(id);
+    if (t) { clearTimeout(t); this.snapTimers.delete(id); }
+    try { writeJSON(this._snapFile(id), this.snapshots.get(id)); } catch (_) {}
+  }
+  flushSnapshots() { if (this.snapTimers) for (const id of [...this.snapTimers.keys()]) this._writeSnap(id); }
 
   changes(id) {
     const snap = this.snapshots.get(id) || this._loadSnap(id);

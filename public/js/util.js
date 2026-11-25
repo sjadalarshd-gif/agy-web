@@ -162,14 +162,23 @@ export function hashColor(s) { let x = 0; for (const c of String(s)) x = (x * 31
 const EXT_LANG = { js: 'javascript', mjs: 'javascript', cjs: 'javascript', jsx: 'javascript', ts: 'typescript', tsx: 'typescript', py: 'python', rb: 'ruby', rs: 'rust', go: 'go', java: 'java', kt: 'kotlin', kts: 'kotlin', c: 'c', h: 'c', cpp: 'cpp', cc: 'cpp', hpp: 'cpp', cs: 'csharp', php: 'php', sh: 'bash', bash: 'bash', zsh: 'bash', json: 'json', yml: 'yaml', yaml: 'yaml', toml: 'ini', ini: 'ini', md: 'markdown', html: 'xml', xml: 'xml', vue: 'xml', svg: 'xml', css: 'css', scss: 'scss', less: 'less', sql: 'sql', dart: 'dart', swift: 'swift', lua: 'lua', r: 'r', pl: 'perl', gradle: 'gradle', dockerfile: 'dockerfile', makefile: 'makefile' };
 export function langOf(p) { const b = basename(p).toLowerCase(); if (b === 'dockerfile') return 'dockerfile'; if (b === 'makefile') return 'makefile'; const e = b.includes('.') ? b.split('.').pop() : ''; return EXT_LANG[e] || ''; }
 
+// Small LRU cache: streaming re-renders the same finished code blocks many times.
+const hlCache = new Map();
+const HL_MAX = 400;
 export function highlight(code, lang) {
+  const cacheable = code.length > 40 && code.length < 200000;
+  const key = cacheable ? (lang || '') + '\u0000' + code : null;
+  if (key && hlCache.has(key)) { const v = hlCache.get(key); hlCache.delete(key); hlCache.set(key, v); return v; }
+  let out = null;
   try {
     if (window.hljs) {
-      if (lang && hljs.getLanguage(lang)) return hljs.highlight(code, { language: lang, ignoreIllegals: true }).value;
-      if (code.length < 20000) return hljs.highlightAuto(code).value;
+      if (lang && hljs.getLanguage(lang)) out = hljs.highlight(code, { language: lang, ignoreIllegals: true }).value;
+      else if (code.length < 20000) out = hljs.highlightAuto(code).value;
     }
   } catch (_) {}
-  return escapeHtml(code);
+  if (out === null) out = escapeHtml(code);
+  if (key) { hlCache.set(key, out); if (hlCache.size > HL_MAX) hlCache.delete(hlCache.keys().next().value); }
+  return out;
 }
 
 // ---- markdown ----
@@ -182,7 +191,8 @@ function setupMarked() {
     const code = typeof token === 'object' ? token.text : token;
     const lang = (typeof token === 'object' ? token.lang : arguments[1]) || '';
     const l = (lang || '').split(/\s/)[0];
-    return `<div class="code-block"><div class="code-head"><span>${escapeHtml(l || 'text')}</span><button class="code-copy" type="button">Copy</button></div><pre><code class="hljs language-${escapeHtml(l)}">${highlight(code, l)}</code></pre></div>`;
+    const preview = /^(html|svg)$/i.test(l) && /<(html|body|div|svg|!doctype|style|canvas|main|section)\b/i.test(code) ? '<button class="code-copy code-preview" type="button">Preview</button>' : '';
+    return `<div class="code-block"><div class="code-head"><span>${escapeHtml(l || 'text')}</span><span>${preview}<button class="code-copy" type="button">Copy</button></span></div><pre><code class="hljs language-${escapeHtml(l)}">${highlight(code, l)}</code></pre></div>`;
   };
   renderer.link = function (token) {
     const href = typeof token === 'object' ? token.href : token;

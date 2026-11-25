@@ -1,5 +1,5 @@
 // Right-hand panel: Review (session + git changes), Files (tree + viewer), Terminal (xterm over WebSocket).
-import { h, icon, GET, POST, PUT, DEL, q, toast, renderDiff, diffStats, basename, shortPath, langOf, highlight, fmtSize, copyText } from './util.js';
+import { h, icon, GET, POST, PUT, DEL, q, toast, renderDiff, diffStats, basename, shortPath, langOf, highlight, fmtSize, copyText, escapeHtml } from './util.js';
 import { t } from './i18n.js';
 import { state, emit, on, activeSession, setPref } from './store.js';
 import { confirmDialog, openFileFinder } from './dialogs.js';
@@ -218,11 +218,12 @@ async function drawViewer(viewer, split) {
     for (const tg of tags) { if (tg === '</span>') open.pop(); else open.push(tg); }
     out.push(prefix + line + '</span>'.repeat(open.length));
   }
-  const table = h('table');
-  out.forEach((l, i) => {
-    const tr = h('tr' + (files.hl === i + 1 ? '.hl' : ''), h('td.ln', { on: { click: () => { const v = currentView(); if (v) v.insertMention(`${rel}#L${i + 1}`); } }, title: t('files.addContext') }, i + 1), h('td.c', { html: l || ' ' }));
-    table.appendChild(tr);
-  });
+  // build the whole table in one string → one parse + one layout instead of thousands
+  const tip = escapeHtml(t('files.addContext'));
+  const rows = new Array(out.length);
+  for (let i = 0; i < out.length; i++) rows[i] = `<tr${files.hl === i + 1 ? ' class="hl"' : ''}><td class="ln" data-ln="${i + 1}" title="${tip}">${i + 1}</td><td class="c">${out[i] || ' '}</td></tr>`;
+  const table = h('table', { html: '<tbody>' + rows.join('') + '</tbody>' });
+  table.addEventListener('click', e => { const td = e.target.closest('td.ln'); if (!td) return; const v = currentView(); if (v) v.insertMention(`${rel}#L${td.dataset.ln}`); });
   content.appendChild(table);
   if (files.hl) setTimeout(() => table.querySelector('tr.hl')?.scrollIntoView({ block: 'center' }), 30);
 }

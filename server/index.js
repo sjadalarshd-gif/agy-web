@@ -9,6 +9,8 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const os = require('os');
+const zlib = require('zlib');
+const fsp = fs.promises;
 const { spawn, execFile } = require('child_process');
 const { URL } = require('url');
 const { WebSocketServer } = require('ws');
@@ -68,14 +70,38 @@ function authed(req, url) {
   return false;
 }
 const COOKIE = `agyweb=${TOKEN}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${60 * 60 * 24 * 365}`;
+// 10 wrong passwords within 10 minutes → that IP is locked out for 10 minutes.
+const loginFails = new Map(); // ip -> {n, first, until}
+const clientIp = req => (req.socket && req.socket.remoteAddress) || '?';
+function loginBlocked(ip) { const f = loginFails.get(ip); return !!(f && f.until && f.until > Date.now()); }
+function loginFailed(ip) {
+  const now = Date.now();
+  let f = loginFails.get(ip);
+  if (!f || now - f.first > 10 * 60000) f = { n: 0, first: now, until: 0 };
+  if (++f.n >= 10) f.until = now + 10 * 60000;
+  loginFails.set(ip, f);
+  if (loginFails.size > 1000) for (const [k, v] of loginFails) if (now - v.first > 20 * 60000) loginFails.delete(k);
+}
 
 // ---------------- helpers ----------------
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8', '.pdf': 'application/pdf', '.mp4': 'video/mp4', '.mp3': 'audio/mpeg', '.wav': 'audio/wav' };
 function send(res, code, body, type) {
   const isObj = typeof body === 'object' && !Buffer.isBuffer(body);
-  res.writeHead(code, { 'Content-Type': type || (isObj ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8'), 'Cache-Control': 'no-store' });
-  res.end(isObj ? JSON.stringify(body) : body);
+  const payload = isObj ? JSON.stringify(body) : body;
+  const headers = { 'Content-Type': type || (isObj ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8'), 'Cache-Control': 'no-store' };
+  // Compress large JSON for remote (LAN) clients; on loopback the CPU cost isn't worth it.
+  const req = res.req;
+  if (isObj && payload.length > 16384 && req && !isLoopback(req) && /\bgzip\b/.test(req.headers['accept-encoding'] || '')) {
+    return zlib.gzip(payload, { level: 5 }, (err, gz) => {
+      if (err) { res.writeHead(code, headers); return res.end(payload); }
+      res.writeHead(code, Object.assign(headers, { 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' }));
+      res.end(gz);
+    });
+  }
+  res.writeHead(code, headers);
+  res.end(payload);
 }
+function isLoopback(req) { const a = (req.socket && req.socket.remoteAddress) || ''; return a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1'; }
 function readBody(req, limit = 40 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = []; let n = 0;
@@ -89,6 +115,30 @@ function serveFile(res, file, extraHeaders) {
     if (err || !st.isFile()) return send(res, 404, 'Not found');
     res.writeHead(200, Object.assign({ 'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Content-Length': st.size, 'Cache-Control': 'no-cache' }, extraHeaders || {}));
     fs.createReadStream(file).pipe(res);
+  });
+}
+// App + vendor assets: ETag revalidation (304) and gzip, compressed once and kept in memory.
+const COMPRESSIBLE = /\.(js|mjs|css|html|svg|json|webmanifest|txt)$/i;
+const gzCache = new Map(); // file -> {key, gz}
+function serveAsset(req, res, file, extraHeaders) {
+  fs.stat(file, (err, st) => {
+    if (err || !st.isFile()) return send(res, 404, 'Not found');
+    const etag = `W/"${st.size.toString(36)}-${Math.floor(st.mtimeMs).toString(36)}"`;
+    const base = Object.assign({ 'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Cache-Control': 'no-cache', ETag: etag, Vary: 'Accept-Encoding' }, extraHeaders || {});
+    if (req.headers['if-none-match'] === etag) { res.writeHead(304, base); return res.end(); }
+    const wantGz = COMPRESSIBLE.test(file) && st.size > 1024 && /\bgzip\b/.test(req.headers['accept-encoding'] || '');
+    if (!wantGz) { res.writeHead(200, Object.assign(base, { 'Content-Length': st.size })); return fs.createReadStream(file).pipe(res); }
+    const c = gzCache.get(file);
+    if (c && c.key === etag) { res.writeHead(200, Object.assign(base, { 'Content-Encoding': 'gzip', 'Content-Length': c.gz.length })); return res.end(c.gz); }
+    fs.readFile(file, (e2, buf) => {
+      if (e2) return send(res, 500, 'read error');
+      zlib.gzip(buf, { level: 9 }, (e3, gz) => {
+        if (e3) { res.writeHead(200, Object.assign(base, { 'Content-Length': buf.length })); return res.end(buf); }
+        gzCache.set(file, { key: etag, gz });
+        res.writeHead(200, Object.assign(base, { 'Content-Encoding': 'gzip', 'Content-Length': gz.length }));
+        res.end(gz);
+      });
+    });
   });
 }
 function run(cmd, args, opts = {}) {
@@ -121,17 +171,17 @@ async function listProjectFiles(cwd) {
   const g = await run('git', ['ls-files', '--cached', '--others', '--exclude-standard'], { cwd, timeout: 15000 });
   if (g.code === 0 && g.stdout.trim()) files = g.stdout.split('\n').filter(Boolean).slice(0, 50000);
   else {
-    const walk = (dir, rel, depth) => {
+    const walk = async (dir, rel, depth) => {
       if (files.length > 20000 || depth > 8) return;
-      let ents; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
+      let ents; try { ents = await fsp.readdir(dir, { withFileTypes: true }); } catch (_) { return; }
       for (const e of ents) {
         if (IGNORE.has(e.name)) continue;
         const r = rel ? rel + '/' + e.name : e.name;
-        if (e.isDirectory()) walk(path.join(dir, e.name), r, depth + 1);
+        if (e.isDirectory()) await walk(path.join(dir, e.name), r, depth + 1);
         else if (e.isFile()) files.push(r);
       }
     };
-    walk(cwd, '', 0);
+    await walk(cwd, '', 0);
   }
   fileCache.set(cwd, { at: Date.now(), files });
   return files;
@@ -289,12 +339,12 @@ function resolvePath(p, cwd) { p = String(p || '').replace(/^file:\/\//, '').rep
 route('GET', '/api/fs/list', async (req, url) => {
   const dir = resolvePath(url.searchParams.get('path') || HOME);
   const showHidden = url.searchParams.get('hidden') === '1';
-  const ents = fs.readdirSync(dir, { withFileTypes: true });
+  const ents = await fsp.readdir(dir, { withFileTypes: true });
   const out = [];
   for (const e of ents) {
     if (!showHidden && e.name.startsWith('.')) continue;
     let isDir = e.isDirectory();
-    if (e.isSymbolicLink()) { try { isDir = fs.statSync(path.join(dir, e.name)).isDirectory(); } catch (_) {} }
+    if (e.isSymbolicLink()) { try { isDir = (await fsp.stat(path.join(dir, e.name))).isDirectory(); } catch (_) {} }
     out.push({ name: e.name, path: path.join(dir, e.name), dir: isDir, ignored: IGNORE.has(e.name) });
   }
   out.sort((a, b) => (b.dir - a.dir) || a.name.localeCompare(b.name));
@@ -302,17 +352,17 @@ route('GET', '/api/fs/list', async (req, url) => {
 });
 route('GET', '/api/fs/read', async (req, url) => {
   const f = resolvePath(url.searchParams.get('path'), url.searchParams.get('cwd'));
-  const st = fs.statSync(f);
+  const st = await fsp.stat(f);
   if (st.isDirectory()) throw Object.assign(new Error('Is a directory'), { status: 400 });
   const ext = path.extname(f).toLowerCase();
   if (/\.(png|jpe?g|gif|webp|svg|ico|bmp)$/.test(ext)) return { path: f, size: st.size, kind: 'image' };
   if (st.size > 2 * 1024 * 1024) return { path: f, size: st.size, kind: 'large' };
-  const buf = fs.readFileSync(f);
+  const buf = await fsp.readFile(f);
   if (buf.subarray(0, 8000).includes(0)) return { path: f, size: st.size, kind: 'binary' };
   return { path: f, size: st.size, kind: 'text', content: buf.toString('utf8'), mtime: st.mtimeMs };
 });
-route('PUT', '/api/fs/write', async (req, url, body) => { const f = resolvePath(body.path); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, String(body.content ?? '')); fileCache.clear(); return ok(); });
-route('POST', '/api/fs/mkdir', async (req, url, body) => { const f = resolvePath(body.path); fs.mkdirSync(f, { recursive: true }); return { path: f }; });
+route('PUT', '/api/fs/write', async (req, url, body) => { const f = resolvePath(body.path); await fsp.mkdir(path.dirname(f), { recursive: true }); await fsp.writeFile(f, String(body.content ?? '')); fileCache.clear(); return ok(); });
+route('POST', '/api/fs/mkdir', async (req, url, body) => { const f = resolvePath(body.path); await fsp.mkdir(f, { recursive: true }); return { path: f }; });
 route('GET', '/api/fs/search', async (req, url) => {
   const cwd = resolvePath(url.searchParams.get('cwd'));
   const q = (url.searchParams.get('q') || '').trim();
@@ -373,16 +423,24 @@ const server = http.createServer(async (req, res) => {
   try { url = new URL(req.url, 'http://localhost'); } catch (_) { return send(res, 400, 'bad url'); }
   const p = url.pathname;
 
-  // login
+  // login (with brute-force throttling per client IP)
   if (p === '/api/login' && req.method === 'POST') {
+    const ip = clientIp(req);
+    if (loginBlocked(ip)) return send(res, 429, { error: 'Too many attempts, try again later' });
     const body = await readBody(req).catch(() => ({}));
-    if (body.password && safeEq(body.password, PASSWORD)) { res.writeHead(200, { 'Set-Cookie': COOKIE, 'Content-Type': 'application/json' }); return res.end('{"ok":true}'); }
+    if (body.password && safeEq(body.password, PASSWORD)) { loginFails.delete(ip); res.writeHead(200, { 'Set-Cookie': COOKIE, 'Content-Type': 'application/json' }); return res.end('{"ok":true}'); }
+    loginFailed(ip);
     return send(res, 401, { error: 'Wrong password' });
   }
-  if (url.searchParams.get('key') && safeEq(url.searchParams.get('key'), PASSWORD)) {
-    url.searchParams.delete('key');
-    res.writeHead(302, { 'Set-Cookie': COOKIE, Location: url.pathname + (url.search || '') + (url.hash || '') });
-    return res.end();
+  if (url.searchParams.get('key')) {
+    const ip = clientIp(req);
+    if (!loginBlocked(ip) && safeEq(url.searchParams.get('key'), PASSWORD)) {
+      loginFails.delete(ip);
+      url.searchParams.delete('key');
+      res.writeHead(302, { 'Set-Cookie': COOKIE, Location: url.pathname + (url.search || '') + (url.hash || '') });
+      return res.end();
+    }
+    loginFailed(ip);
   }
   const isPublicAsset = p === '/manifest.webmanifest' || p.startsWith('/icons/') || p === '/sw.js';
   if (!isPublicAsset && !authed(req, url)) {
@@ -421,13 +479,13 @@ const server = http.createServer(async (req, res) => {
   if (p.startsWith('/vendor/')) {
     const v = VENDOR[p.slice(8)];
     if (!v) return send(res, 404, 'Not found');
-    return serveFile(res, path.join(NM, v), { 'Cache-Control': 'public, max-age=86400' });
+    return serveAsset(req, res, path.join(NM, v), { 'Cache-Control': 'public, max-age=86400' });
   }
   // static
   let f = path.normalize(path.join(PUBLIC, decodeURIComponent(p)));
   if (!f.startsWith(PUBLIC)) return send(res, 403, 'Forbidden');
   if (p === '/' || !path.extname(p)) f = path.join(PUBLIC, 'index.html');
-  return serveFile(res, f);
+  return serveAsset(req, res, f, p === '/sw.js' ? { 'Service-Worker-Allowed': '/' } : null);
 });
 
 // websocket terminals
@@ -468,6 +526,7 @@ server.listen(PORT, HOST, () => {
 });
 
 function shutdown() {
+  try { sessions.flushSnapshots(); } catch (_) {}
   acp.stop();
   for (const t of terms.values()) try { t.proc.kill(); } catch (_) {}
   process.exit(0);

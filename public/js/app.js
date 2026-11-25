@@ -64,8 +64,9 @@ function connect() {
         if (k === 'session_info_update' && update.title && (!m.title || m.title === 'Untitled session' || m.title === m.agentTitle)) { m.title = update.title; m.agentTitle = update.title; }
         if (k === 'x_permission_add') m.permissions = (m.permissions || 0) + 1;
         if (k === 'x_permission_remove') m.permissions = Math.max(0, (m.permissions || 1) - 1);
-        renderSidebar();
+        renderSidebarSoon();
       } else refreshListSoon();
+      if (k === 'x_turn_start' || k === 'x_turn_end') syncWakeLock();
     }
   });
   es.addEventListener('list', () => refreshListSoon());
@@ -96,11 +97,32 @@ function beep(kind) {
   } catch (_) {}
 }
 on('test-sound', () => beep('done'));
+
+// Keep the phone screen on while any agent turn is running (Screen Wake Lock API).
+let wakeLock = null;
+async function syncWakeLock() {
+  const want = state.prefs.wakeLock && document.visibilityState === 'visible' && state.sessions.some(s => s.running);
+  try {
+    if (want && !wakeLock && 'wakeLock' in navigator) {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => { wakeLock = null; });
+    } else if (!want && wakeLock) { const w = wakeLock; wakeLock = null; await w.release(); }
+  } catch (_) { wakeLock = null; }
+}
+document.addEventListener('visibilitychange', syncWakeLock);
+on('prefs', k => { if (k === 'wakeLock') syncWakeLock(); });
+on('list-updated', syncWakeLock);
+
+function vibrate(kind) {
+  if (!state.isTouch || !state.prefs.vibrate || !navigator.vibrate) return;
+  try { navigator.vibrate(kind === 'permission' ? [60, 60, 60] : kind === 'error' ? [200] : [40]); } catch (_) {}
+}
 function attention({ id, kind, text }) {
   const key = kind === 'permission' ? 'perm' : kind === 'error' ? 'error' : 'done';
   const p = state.prefs;
   const visibleHere = document.visibilityState === 'visible' && state.activeId === id;
   if (p.sound[key] && !(visibleHere && key === 'done')) beep(kind);
+  if (!(visibleHere && key === 'done')) vibrate(kind);
   if (p.desktop && p.notify[key] && document.visibilityState !== 'visible' && 'Notification' in window && Notification.permission === 'granted') {
     const meta = state.sessions.find(s => s.id === id);
     const n = new Notification(kind === 'permission' ? t('perm.title') : kind === 'error' ? 'agy error' : 'agy', { body: (meta ? meta.title + ' — ' : '') + text, tag: id + kind, icon: '/icons/icon.svg' });
@@ -228,6 +250,10 @@ function renderStatus() {
   statusEl.append(h('span.dot.' + st[0]), h('span.ellipsis', st[1]));
   statusEl.onclick = () => openSettings('server');
 }
+
+// Many live events can arrive per frame; rebuild the sidebar at most once per frame.
+let sbRaf = 0;
+function renderSidebarSoon() { if (!sbRaf) sbRaf = requestAnimationFrame(() => { sbRaf = 0; renderSidebar(); }); }
 
 function renderSidebar() {
   const qq = state.search;

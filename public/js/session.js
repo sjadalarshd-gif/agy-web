@@ -23,6 +23,35 @@ const TOOL_NAMES = {
   generate_image: ['Image', 'image'], browser_subagent: ['Browser', 'globe'],
 };
 const KIND_ICON = { execute: 'terminal', edit: 'edit', read: 'file', search: 'search', fetch: 'globe', think: 'brain', delete: 'trash', move: 'file', other: 'tool' };
+const META_RE = /x_meta|x_turn|x_permission|x_queue|config_option|current_mode|usage|available_commands|session_info|tool_call|x_user_prompt/;
+
+// Per-part render caches (WeakMap → freed with the part, never exported in JSON).
+const mdCache = new WeakMap();
+function mdHtml(p) {
+  const c = mdCache.get(p);
+  if (c && c.text === p.text) return c.html;
+  const html = renderMarkdown(p.text);
+  mdCache.set(p, { text: p.text, html });
+  return html;
+}
+const statCache = new WeakMap();
+function editStats(p, items) {
+  const sig = (p.status || '') + ':' + items.reduce((n, it) => n + it.before.length + it.after.length + 1, 0);
+  const c = statCache.get(p);
+  if (c && c.sig === sig) return c;
+  let add = 0, del = 0;
+  for (const it of items) { const st = diffStats(it.before, it.after); add += st.add; del += st.del; }
+  const v = { sig, add, del };
+  statCache.set(p, v);
+  return v;
+}
+
+function openPreview(code) {
+  const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https:; style-src 'unsafe-inline' https:; img-src data: blob: https:; font-src data: https:; media-src data: blob: https:">`;
+  const frame = h('iframe.preview-frame', { sandbox: 'allow-scripts', referrerpolicy: 'no-referrer' });
+  frame.srcdoc = csp + code;
+  modal({ title: 'Preview', wide: true, body: h('div.preview-body', frame) });
+}
 
 function toolLabel(p) {
   const inp = p.rawInput || p.args || {};
@@ -104,7 +133,7 @@ class SessionView {
     this.unsubs.push(on('list-updated', () => this.renderHeader()));
   }
   get s() { return state.data.get(this.id); }
-  destroy() { this.unsubs.forEach(f => f()); clearInterval(this.timer); this.el.remove(); }
+  destroy() { this.dead = true; this.unsubs.forEach(f => f()); clearInterval(this.timer); clearTimeout(this.raf); this.el.remove(); }
 
   build() {
     this.header = h('div.hdr');
@@ -189,15 +218,24 @@ class SessionView {
   }
 
   onUpdate(u) {
+    // Coalesce bursts of updates into one render (max ~20/s while streaming) and
+    // remember what kind of work is needed so no update is lost between frames.
+    const k = u && u.sessionUpdate;
+    if (k === 'x_replay_end' || k === 'x_replay_start') this.needFull = true;
+    else if (!k || META_RE.test(k)) this.needMeta = true;
     if (this.raf) return;
-    this.raf = requestAnimationFrame(() => {
+    const wait = Math.max(0, 50 - (performance.now() - (this.lastRender || 0)));
+    this.raf = setTimeout(() => requestAnimationFrame(() => {
       this.raf = null;
-      const k = u && u.sessionUpdate;
-      if (k === 'x_replay_end' || k === 'x_replay_start') return this.renderAll(true);
+      if (this.dead) return;
+      this.lastRender = performance.now();
+      const full = this.needFull, meta = this.needMeta;
+      this.needFull = this.needMeta = false;
+      if (full) return this.renderAll(true);
       this.renderMessages(false);
-      if (!k || /x_meta|x_turn|x_permission|x_queue|config_option|current_mode|usage|available_commands|session_info|tool_call|x_user_prompt/.test(k)) { this.renderComposerState(); this.renderHeader(); }
+      if (meta) { this.renderComposerState(); this.renderHeader(); }
       if (this.stick) this.scrollBottom(false);
-    });
+    }), wait);
   }
 
   scrollBottom(instant) { requestAnimationFrame(() => { this.timeline.scrollTop = this.timeline.scrollHeight; }); }
@@ -259,7 +297,8 @@ class SessionView {
         text ? bubble : null,
         h('div.msg-actions', h('span', relTime(m.time, getLang())),
           h('button.icon-btn.sm', { title: t('msg.copy'), on: { click: () => copyText(text).then(() => toast(t('common.copied'), 'success')) } }, icon('copy', 13)),
-          h('button.icon-btn.sm', { title: t('msg.edit'), on: { click: () => { this.ta.value = text; this.autosize(); this.ta.focus(); this.onInput(); } } }, icon('edit', 13))));
+          h('button.icon-btn.sm', { title: t('msg.edit'), on: { click: () => { this.ta.value = text; this.autosize(); this.ta.focus(); this.onInput(); } } }, icon('edit', 13)),
+          text ? h('button.icon-btn.sm', { title: t('msg.resend'), on: { click: () => this.send(text) } }, icon('refresh', 13)) : null));
     }
     if (m.role === 'shell') {
       const el = h('div.msg.msg-shell', { 'data-mid': m.id });
@@ -284,12 +323,12 @@ class SessionView {
         flushGroup();
         if (!p.text.trim()) return;
         const md = h('div.md' + (isLast && s.running && !p.closed && idx === m.parts.length - 1 ? '.cursor-blink' : ''));
-        md.innerHTML = renderMarkdown(p.text);
+        md.innerHTML = mdHtml(p);
         el.appendChild(md);
       } else if (p.type === 'thinking') {
         if (mode === 'messages' || mode === 'quiet' || !p.text.trim()) return;
         const exp = this.overrides.has(key) ? this.overrides.get(key) : (mode === 'everything' || (isLast && s.running && !p.closed && idx === m.parts.length - 1));
-        const md = h('div.md'); md.innerHTML = renderMarkdown(p.text);
+        const md = h('div.md'); md.innerHTML = mdHtml(p);
         const th = h('div.thinking' + (exp ? '' : '.collapsed'),
           h('div.thinking-head', { on: { click: () => { this.overrides.set(key, th.classList.contains('collapsed')); th.classList.toggle('collapsed'); } } }, icon('brain', 14), t('prompt.thinking'), h('span.faint', '· ' + p.text.length + ' chars'), icon('chevronDown', 13)), md);
         if (group) group.body.appendChild(th); else el.appendChild(th);
@@ -375,7 +414,7 @@ class SessionView {
     };
     if (isEdit) {
       const items = diffItems(p);
-      let add = 0, del = 0; for (const it of items) { const st = diffStats(it.before, it.after); add += st.add; del += st.del; }
+      const { add, del } = editStats(p, items);
       if (items.length) head.appendChild(h('span.stat', h('span.a', '+' + add), ' ', h('span.d', '-' + del)));
       const path = items[0] && items[0].path || (p.locations && p.locations[0] && p.locations[0].path);
       if (p.status === 'completed' && path) card.appendChild(h('div.tool-foot' + (exp ? '' : '.hidden'),
@@ -394,6 +433,8 @@ class SessionView {
   }
 
   onTimelineClick(e) {
+    const pv = e.target.closest('.code-preview');
+    if (pv) { openPreview(pv.closest('.code-block').querySelector('code').innerText); return; }
     const cp = e.target.closest('.code-copy');
     if (cp) { const code = cp.closest('.code-block').querySelector('code').innerText; copyText(code).then(() => { cp.textContent = t('common.copied'); setTimeout(() => cp.textContent = 'Copy', 1200); }); return; }
     const fl = e.target.closest('.file-link');

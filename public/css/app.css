@@ -400,3 +400,6 @@ pre.block { background: var(--bg-deep); border: 1px solid var(--border); border-
 .term-host .xterm .xterm-viewport, .term-host .xterm .xterm-screen { background-color: var(--bg-deep) !important; }
 .term-host .xterm { padding-bottom: 2px; }
 .hdr-title .sub .mono, .tool-head .targ, .change-head .p { unicode-bidi: plaintext; direction: ltr; }
+.preview-body { flex: 1; min-height: 0; display: flex; background: #fff; }
+.preview-frame { flex: 1; width: 100%; border: 0; background: #fff; }
+.code-head > span:last-child { display: inline-flex; gap: 2px; }

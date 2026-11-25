@@ -12,6 +12,7 @@ export const DEFAULT_PREFS = {
   theme: 'agy', scheme: 'system', fontSize: 14, uiFont: '', codeFont: '',
   timeline: 'detailed', enterSend: !isTouch, followup: 'queue', terminalPlacement: 'side',
   notify: { done: true, perm: true, error: true }, sound: { done: true, perm: true, error: true }, desktop: false,
+  wakeLock: true, vibrate: true,
   keybinds: {}, defaultMode: '', defaultModel: '', panelWidth: '', sidebar: true, collapsed: {}, showArchived: false,
   lastProject: '',
 };
