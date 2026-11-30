@@ -10,6 +10,28 @@
 
 ---
 
+## Launch Priority Order
+
+1. **`r/selfhosted`** — Best immediate fit (Docker, local-first security model, PTYs, Android APK).
+2. **`r/LocalLLaMA`** — Strong fit for OpenCode + local llama.cpp / Ollama / Goose multi-provider users.
+3. **Hacker News (`Show HN`)** — Technical deep-dive on ACP over stdio, shared reducer, zero-build ES modules, and Kotlin WebView bridge.
+4. **`r/commandline` & `r/androidapps`** — Targeted CLI & Android companion audiences.
+5. **Product Hunt** — Broader developer-tool discovery once initial GitHub feedback is incorporated.
+6. **Open Source Directories** — `Obtainium`, `IzzyOnDroid`, `awesome-selfhosted`, `awesome-mcp-clients`, `AlternativeTo`.
+
+## Media & Links to Attach per Post
+
+| Platform | Primary Link | Media to Attach |
+| --- | --- | --- |
+| `r/selfhosted` | `https://github.com/sjadalarshd-gif/agy-web` | `assets/branding/demo-tour.gif` or `assets/screenshots/home.png` + `session.png` |
+| `r/LocalLLaMA` | `https://github.com/sjadalarshd-gif/agy-web` | `assets/screenshots/agents.png` + `assets/screenshots/session.png` |
+| `Show HN` | `https://github.com/sjadalarshd-gif/agy-web` | Text-only (HN format) |
+| `r/commandline` | `https://github.com/sjadalarshd-gif/agy-web` | `assets/branding/demo-tour.gif` |
+| `r/androidapps` | `https://github.com/sjadalarshd-gif/agy-web/releases/tag/v2.0.0` | `assets/screenshots/mobile.png` |
+| `Product Hunt` | `https://sjadalarshd-gif.github.io/agy-web/` | `assets/branding/github-social-preview.png`, `demo-tour.gif`, `home.png`, `session.png`, `mobile.png` |
+
+---
+
 ## 1. Hacker News (`Show HN`)
 
 **Title:**
