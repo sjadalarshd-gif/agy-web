@@ -1,0 +1,4 @@
+Initial open-source release (v2.0.0):
+- Multi-agent ACP hub with generic provider, model, effort, and mode pickers.
+- Shared MCP extensions across all agents.
+- Native Kotlin Android bridge (notifications, haptics, wake-lock, clipboard, Save-As, share-in, Termux launch).

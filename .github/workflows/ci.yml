@@ -29,8 +29,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run static checks
-        run: npm run check
+      - name: Run static checks and test suite
+        run: npm test
 
       - name: Build web bundle
         run: |

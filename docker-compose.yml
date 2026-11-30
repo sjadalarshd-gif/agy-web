@@ -9,7 +9,9 @@ services:
     image: agy-web:latest
     restart: unless-stopped
     ports:
-      - "4097:4097"
+      # Bind to localhost by default (recommended behind Caddy/nginx/VPN).
+      # Use "4097:4097" only if you intentionally expose it on a trusted LAN.
+      - "127.0.0.1:4097:4097"
     environment:
       AGY_WEB_PASSWORD: ${AGY_WEB_PASSWORD:?set AGY_WEB_PASSWORD in .env}
       # behind a reverse proxy (Caddy/nginx/Traefik) terminating HTTPS:

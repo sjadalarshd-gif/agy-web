@@ -1,0 +1,11 @@
+agy web is a native Android companion for the open-source agy-web server.
+
+Connect to an agy-web server running in Termux on the same phone, on your LAN PC, or on a remote HTTPS server, and manage multiple coding agents speaking the Agent Client Protocol (ACP):
+
+- Multi-agent sessions: Antigravity (agy), OpenCode, Gemini CLI, Claude Code, Codex, Qwen Code, Goose, Kimi, and custom ACP agents.
+- Live streaming markdown, thinking blocks, tool diffs, and inline permission approvals.
+- Shared MCP extensions across all agents.
+- Real PTY terminal tabs with a mobile key bar.
+- Native Android integration: notifications, haptics, wake-lock, share-to-composer, Save-As exports, and one-tap Termux server launch.
+
+Note: Requires a running agy-web server (local Termux or remote).

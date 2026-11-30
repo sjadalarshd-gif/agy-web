@@ -29,5 +29,6 @@ case "$cmd" in
     link="agyweb://connect?url=http://127.0.0.1:$PORT&key=$(pw)"
     termux-open-url "$link" 2>/dev/null || am start -a android.intent.action.VIEW -d "$link" >/dev/null 2>&1 || echo "$link" ;;
   fg|serve) exec node "$DIR/server/index.js" --port "$PORT" "$@" ;;
+  -h|--help|help) echo "usage: agy-web [start|stop|restart|status|open|app|logs|password|serve] [--hostname H] [--no-auth]"; exit 0 ;;
   *) echo "usage: agy-web [start|stop|restart|status|open|app|logs|password|serve] [--hostname H] [--no-auth]"; exit 1 ;;
 esac

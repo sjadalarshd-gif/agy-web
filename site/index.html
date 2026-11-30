@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>agy-web — Every coding agent, one interface</title>
+  <meta name="description" content="A lightweight, mobile-first web UI and native Kotlin Android app for any coding agent that speaks the Agent Client Protocol (ACP)." />
+  <link rel="icon" href="assets/logo-readme.png" type="image/png" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="wrap nav">
+    <a class="brand" href="#">
+      <img src="assets/logo-readme.png" alt="agy-web" width="32" height="28" />
+      <span>agy-web</span>
+    </a>
+    <nav class="links">
+      <a href="#features">Features</a>
+      <a href="#install">Install</a>
+      <a href="https://github.com/sjadalarshd-gif/agy-web/blob/master/SECURITY.md">Security</a>
+      <a href="https://github.com/sjadalarshd-gif/agy-web/releases">Releases</a>
+      <a class="btn sm" href="https://github.com/sjadalarshd-gif/agy-web">GitHub</a>
+    </nav>
+  </header>
+
+  <main class="wrap">
+    <section class="hero">
+      <img class="hero-logo" src="assets/logo-readme.png" alt="agy-web official logo" width="180" />
+      <h1>Every coding agent, one interface.</h1>
+      <p class="lead">
+        A zero-build web UI and native Kotlin Android app for any CLI that speaks the
+        <strong>Agent Client Protocol (ACP)</strong> — Antigravity, OpenCode, Gemini CLI,
+        Claude Code, Codex, Qwen Code, Goose, Kimi, and custom agents.
+      </p>
+      <div class="cta">
+        <a class="btn primary" href="https://github.com/sjadalarshd-gif/agy-web/releases/latest">Download Android APK (v2.0.0)</a>
+        <a class="btn" href="https://github.com/sjadalarshd-gif/agy-web">View on GitHub</a>
+      </div>
+    </section>
+
+    <section class="demo">
+      <img src="assets/demo-tour.gif" alt="agy-web walkthrough" loading="lazy" />
+    </section>
+
+    <section id="features" class="grid">
+      <article class="card">
+        <h3>Multi-Agent ACP Hub</h3>
+        <p>Run sessions on different agents side by side. Agents start lazily on demand, with dynamic provider, model, effort, and mode pickers.</p>
+      </article>
+      <article class="card">
+        <h3>Shared MCP Extensions</h3>
+        <p>Enable Context7, DeepWiki, GitHub, Filesystem, Memory, or custom stdio/HTTP/SSE MCP servers once for every agent. Secrets stay on the server.</p>
+      </article>
+      <article class="card">
+        <h3>Snapshots &amp; Inline Review</h3>
+        <p>Pre-edit snapshots capture changes before tools run, letting you inspect diffs and revert single edits, files, or entire sessions.</p>
+      </article>
+      <article class="card">
+        <h3>Files &amp; Real PTY Terminals</h3>
+        <p>Browse files, highlight lines into prompts with <code>@</code>, quick-edit code, and open persistent <code>xterm.js</code> PTY terminals over WebSocket.</p>
+      </article>
+      <article class="card">
+        <h3>Native Android App</h3>
+        <p>Built in Kotlin with bundled UI, notifications, haptics, wake-lock, share-to-composer, Save-As exports, and one-tap Termux launch.</p>
+      </article>
+      <article class="card">
+        <h3>Local-First &amp; Hardened</h3>
+        <p>HMAC token auth, IP login throttling, gzip/ETag caching, optional direct TLS, and reverse-proxy support.</p>
+      </article>
+    </section>
+
+    <section id="install" class="install">
+      <h2>Quick Start</h2>
+      <div class="cols">
+        <div class="box">
+          <h3>From Source (Linux / macOS / Termux)</h3>
+          <pre><code>git clone https://github.com/sjadalarshd-gif/agy-web.git
+cd agy-web
+npm install
+./bin/agy-web start</code></pre>
+        </div>
+        <div class="box">
+          <h3>Docker Compose</h3>
+          <pre><code>echo "AGY_WEB_PASSWORD=$(openssl rand -base64 24)" &gt; .env
+docker compose up -d --build</code></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="wrap foot">
+    <span>MIT License · agy-web</span>
+    <span class="foot-links">
+      <a href="https://github.com/sjadalarshd-gif/agy-web/blob/master/docs/DEPLOY.md">Deploy Guide</a>
+      <a href="https://github.com/sjadalarshd-gif/agy-web/blob/master/docs/MOBILE.md">Android Guide</a>
+      <a href="https://github.com/sjadalarshd-gif/agy-web/blob/master/CONTRIBUTING.md">Contributing</a>
+    </span>
+  </footer>
+</body>
+</html>
