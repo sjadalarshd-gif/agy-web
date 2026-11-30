@@ -1,0 +1,156 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Checks & Smoke Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run static checks
+        run: npm run check
+
+      - name: Build web bundle
+        run: |
+          npm run build:web
+          test -f dist/index.html
+          test -f dist/vendor/xterm.js
+
+      - name: Check Python PTY bridge syntax
+        run: python3 -m py_compile server/pty-bridge.py
+
+      - name: Check launcher syntax
+        run: sh -n bin/agy-web || bash -n bin/agy-web
+
+      - name: Server smoke test
+        run: |
+          DATA_DIR=$(mktemp -d)
+          AGY_WEB_DATA="$DATA_DIR" node server/index.js --port 4199 --password ci-test-pw > "$DATA_DIR/server.log" 2>&1 &
+          PID=$!
+          trap "kill $PID 2>/dev/null || true; rm -rf $DATA_DIR" EXIT
+          for i in $(seq 1 20); do
+            if curl -sf http://127.0.0.1:4199/api/health | grep -q '"ok":true'; then
+              break
+            fi
+            sleep 0.5
+          done
+          curl -sf http://127.0.0.1:4199/api/health | grep -q '"ok":true'
+          TOKEN=$(curl -sf -X POST http://127.0.0.1:4199/api/auth/token \
+            -H 'Content-Type: application/json' \
+            -d '{"password":"ci-test-pw"}' | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).token))")
+          test -n "$TOKEN"
+          curl -sf -H "Authorization: Bearer $TOKEN" http://127.0.0.1:4199/api/bootstrap | grep -q '"version"'
+
+  android:
+    name: Build Android APK
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install production dependencies (for web bundle)
+        run: npm ci --omit=dev
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Debug APK
+        working-directory: android
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Configure release signing (if secrets are set)
+        id: sign
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_STORE_PASSWORD != '' && secrets.ANDROID_KEY_ALIAS != '' && secrets.ANDROID_KEY_PASSWORD != '' }}
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PW: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PW: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          echo "$KEYSTORE_B64" | base64 -d > "${{ runner.temp }}/release.jks"
+          printf "storeFile=%s/release.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n" \
+            "${{ runner.temp }}" "$STORE_PW" "$KEY_ALIAS" "$KEY_PW" > android/keystore.properties
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Build Release APK (signed when secrets exist, else debug-signed)
+        working-directory: android
+        run: ./gradlew assembleRelease --no-daemon
+
+      - name: Clean up signing material
+        if: always()
+        run: rm -f android/keystore.properties "${{ runner.temp }}/release.jks"
+
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: agy-web-apk
+          path: |
+            android/app/build/outputs/apk/debug/app-debug.apk
+            android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+
+  docker:
+    name: Build & Verify Docker Image
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker image (no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          push: false
+          tags: agy-web:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Verify Docker container starts and passes healthcheck
+        run: |
+          docker run -d --name agy-web-ci -p 127.0.0.1:4197:4097 \
+            -e AGY_WEB_PASSWORD=ci-test-pw \
+            agy-web:ci
+          trap "docker logs agy-web-ci || true; docker rm -f agy-web-ci || true" EXIT
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:4197/api/health | grep -q '"ok":true'; then
+              echo "Container healthy"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Container failed healthcheck"
+          exit 1

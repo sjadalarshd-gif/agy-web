@@ -24,8 +24,8 @@ bash ./gradlew assembleDebug       # → app-debug.apk (id dev.agyweb.app.debug,
 ```
 
 - `preBuild` runs `node scripts/build-web.js android/app/src/main/assets/www`, so the APK always contains the current UI.
-- `gradle.properties` points `aapt2` to Termux's native binary (`android.aapt2FromMavenOverride`); on a desktop remove that line
-  and set `sdk.dir` in `local.properties`.
+- On Termux, `~/.gradle/gradle.properties` sets `android.aapt2FromMavenOverride` to Termux's native `aarch64` `aapt2`.
+  On desktop Linux/macOS and CI, `android/gradle.properties` works out of the box (just set `sdk.dir` in `local.properties` or `ANDROID_HOME`).
 - Release signing: `android/keystore.properties` (git-ignored) → `~/.agyweb-keys/agyweb-release.jks`. **Back up that keystore** —
   updates must be signed with the same key. Without it the build falls back to the debug key.
 

@@ -8,7 +8,7 @@ fd 3   <- control lines: "resize <rows> <cols>\n"
 import os, sys, pty, select, signal, fcntl, termios, struct, errno
 
 cwd = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser('~')
-shell = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else os.environ.get('SHELL') or '/data/data/com.termux/files/usr/bin/bash'
+shell = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else os.environ.get('SHELL') or next((p for p in ['/data/data/com.termux/files/usr/bin/bash', '/bin/bash', '/bin/sh'] if os.path.exists(p)), '/bin/sh')
 rows = int(sys.argv[3]) if len(sys.argv) > 3 else 24
 cols = int(sys.argv[4]) if len(sys.argv) > 4 else 80
 
