@@ -19,6 +19,7 @@
 </p>
 
 <p align="center">
+  <a href="https://sjadalarshd-gif.github.io/agy-web/">Website</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#screenshots">Screenshots</a> ·
   <a href="#supported-coding-agents">Agents</a> ·
@@ -114,11 +115,23 @@ npm install
 Open `http://127.0.0.1:4097/?key=<password>` once — an `HttpOnly` cookie keeps you signed in.
 The generated password is stored in `~/.local/share/agy-web/config.json`.
 
-### 2. Docker
+### 2. Docker (Prebuilt Multi-Arch Image on GHCR)
+
+```bash
+docker pull ghcr.io/sjadalarshd-gif/agy-web:2.0.0
+docker run -d --name agy-web \
+  -p 127.0.0.1:4097:4097 \
+  -e AGY_WEB_PASSWORD=change-me \
+  -v agyweb-home:/home/node \
+  -v "$PWD:/workspace" \
+  ghcr.io/sjadalarshd-gif/agy-web:2.0.0
+```
+
+Or build locally with Docker Compose:
 
 ```bash
 echo "AGY_WEB_PASSWORD=$(openssl rand -base64 24)" > .env
-docker compose up -d --build
+docker compose up -d
 ```
 
 ### Launcher Commands
