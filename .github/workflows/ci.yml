@@ -91,17 +91,20 @@ jobs:
 
       - name: Configure release signing (if secrets are set)
         id: sign
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_STORE_PASSWORD != '' && secrets.ANDROID_KEY_ALIAS != '' && secrets.ANDROID_KEY_PASSWORD != '' }}
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           STORE_PW: ${{ secrets.ANDROID_STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PW: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          echo "$KEYSTORE_B64" | base64 -d > "${{ runner.temp }}/release.jks"
-          printf "storeFile=%s/release.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n" \
-            "${{ runner.temp }}" "$STORE_PW" "$KEY_ALIAS" "$KEY_PW" > android/keystore.properties
-          echo "signed=true" >> "$GITHUB_OUTPUT"
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$STORE_PW" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PW" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "${{ runner.temp }}/release.jks"
+            printf "storeFile=%s/release.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n" \
+              "${{ runner.temp }}" "$STORE_PW" "$KEY_ALIAS" "$KEY_PW" > android/keystore.properties
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Release signing secrets not set; falling back to debug keystore."
+          fi
 
       - name: Build Release APK (signed when secrets exist, else debug-signed)
         working-directory: android
