@@ -79,4 +79,28 @@ describe('AgyReducer', () => {
     assert.equal(s.replaying, false);
     assert.equal(s.loaded, true);
   });
+
+  it('coalesces interleaved thinking and text chunks within a turn segment without splitting words', () => {
+    const s = R.createSession('ses-3', '/tmp');
+    R.apply(s, { sessionUpdate: 'x_turn_start', time: 1 });
+    R.apply(s, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'إصلاح الث' } });
+    R.apply(s, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'plan 1 ' } });
+    R.apply(s, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'غرات' } });
+    R.apply(s, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'plan 2' } });
+
+    const m = s.messages[0];
+    assert.equal(m.parts.length, 2);
+    assert.equal(m.parts[0].type, 'thinking');
+    assert.equal(m.parts[0].text, 'plan 1 plan 2');
+    assert.equal(m.parts[1].type, 'text');
+    assert.equal(m.parts[1].text, 'إصلاح الثغرات');
+
+    // A tool call closes the prior segment so subsequent text/thinking start fresh after the tool
+    R.apply(s, { sessionUpdate: 'tool_call', toolCallId: 't1', name: 'bash', status: 'completed' });
+    R.apply(s, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done.' } });
+    assert.equal(m.parts.length, 4);
+    assert.equal(m.parts[2].type, 'tool');
+    assert.equal(m.parts[3].type, 'text');
+    assert.equal(m.parts[3].text, 'Done.');
+  });
 });

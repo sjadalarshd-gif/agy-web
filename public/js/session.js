@@ -272,8 +272,8 @@ class SessionView {
     if (m.parts) {
       for (let i = 0; i < m.parts.length; i++) {
         const p = m.parts[i];
-        const isStreamable = i === m.parts.length - 1 && (p.type === 'text' || p.type === 'thinking');
-        x += '|' + p.type + (isStreamable ? '' : (p.text ? p.text.length : 0)) + (p.status || '') + (p.rawOutput ? 'o' + JSON.stringify(p.rawOutput).length : '') + (p.content ? 'c' + p.content.length : '') + (p.title || '') + (p.closed ? 'x' : '');
+        const isOpenStream = !p.closed && (p.type === 'text' || p.type === 'thinking') && i >= m.parts.length - 2;
+        x += '|' + p.type + (isOpenStream ? '' : (p.text ? p.text.length : 0)) + (p.status || '') + (p.rawOutput ? 'o' + JSON.stringify(p.rawOutput).length : '') + (p.content ? 'c' + p.content.length : '') + (p.title || '') + (p.closed ? 'x' : '');
       }
     }
     return x;
@@ -298,11 +298,22 @@ class SessionView {
 
       // Fast in-place streaming patch: NEVER destroy/recreate DOM while text/thinking chunks stream in!
       const sSig = this.structSig(m, permIds);
-      if (rec && m.role === 'assistant' && rec.structSig === sSig && rec.streamEl && m.parts && m.parts.length) {
-        const lastP = m.parts[m.parts.length - 1];
-        if (lastP && (lastP.type === 'text' || lastP.type === 'thinking') && lastP.text.trim()) {
-          rec.streamEl.innerHTML = mdHtml(lastP);
-          if (lastP.type === 'text') rec.streamEl.classList.toggle('cursor-blink', !!(isLast && s.running && !lastP.closed));
+      if (rec && m.role === 'assistant' && rec.structSig === sSig && (rec.streamTextEl || rec.streamThinkEl) && m.parts && m.parts.length) {
+        let patched = false;
+        for (let k = Math.max(0, m.parts.length - 2); k < m.parts.length; k++) {
+          const lp = m.parts[k];
+          if (!lp || lp.closed) continue;
+          if (lp.type === 'text' && rec.streamTextEl && lp.text.trim()) {
+            rec.streamTextEl.innerHTML = mdHtml(lp);
+            rec.streamTextEl.classList.toggle('cursor-blink', !!(isLast && s.running && !lp.closed && k === m.parts.length - 1));
+            patched = true;
+          } else if (lp.type === 'thinking' && rec.streamThinkEl && lp.text.trim()) {
+            rec.streamThinkEl.innerHTML = mdHtml(lp);
+            if (rec.streamThinkLenEl) rec.streamThinkLenEl.textContent = '· ' + lp.text.length + ' chars';
+            patched = true;
+          }
+        }
+        if (patched) {
           if (rec.orbEl) rec.orbEl.classList.toggle('working', !!(isLast && s.running));
           rec.sig = sg;
           continue;
@@ -318,7 +329,13 @@ class SessionView {
         const next = msgs.slice(i + 1).map(x => this.msgEls.get(x.id)).find(Boolean);
         if (next) this.inner.insertBefore(el, next.el); else this.inner.insertBefore(el, this.workingEl && this.workingEl.parentNode === this.inner ? this.workingEl : null);
       }
-      this.msgEls.set(m.id, { el, sig: sg, structSig: sSig, streamEl: built.streamEl || null, orbEl: built.orbEl || null });
+      this.msgEls.set(m.id, {
+        el, sig: sg, structSig: sSig,
+        streamTextEl: built.streamTextEl || null,
+        streamThinkEl: built.streamThinkEl || null,
+        streamThinkLenEl: built.streamThinkLenEl || null,
+        orbEl: built.orbEl || null,
+      });
     }
     if (!msgs.length && !s.running) this.inner.appendChild(h('div.empty-state', h('div.agy-orb-stage', h('div.agy-orb-dots'), h('div.agy-orb.md')), h('div', { style: { fontWeight: 600, color: 'var(--text)' } }, t('session.empty')), h('div.faint.mono', { style: { fontSize: '12px' } }, shortPath(s.cwd, state.home))));
     this.renderWorking();
@@ -377,25 +394,27 @@ class SessionView {
       m.time ? h('span.faint', { style: { fontSize: '11px' } }, relTime(m.time, getLang())) : null));
     const mode = state.prefs.timeline;
     let group = null;
-    let streamEl = null;
+    let streamTextEl = null, streamThinkEl = null, streamThinkLenEl = null;
     const flushGroup = () => { if (group) { el.appendChild(group.el); group = null; } };
     m.parts.forEach((p, idx) => {
       const key = m.id + ':' + idx;
       const isLastPart = idx === m.parts.length - 1;
+      const isTail = idx >= m.parts.length - 2;
       if (p.type === 'text') {
         flushGroup();
         if (!p.text.trim()) return;
         const md = h('div.md' + (isLast && s.running && !p.closed && isLastPart ? '.cursor-blink' : ''));
         md.innerHTML = mdHtml(p);
-        if (isLastPart) streamEl = md;
+        if (isTail && !p.closed) streamTextEl = md;
         el.appendChild(md);
       } else if (p.type === 'thinking') {
         if (mode === 'messages' || mode === 'quiet' || !p.text.trim()) return;
         const exp = this.overrides.has(key) ? this.overrides.get(key) : (mode === 'everything' || (isLast && s.running && !p.closed && isLastPart));
         const md = h('div.md'); md.innerHTML = mdHtml(p);
-        if (isLastPart) streamEl = md;
+        const lenEl = h('span.faint', '· ' + p.text.length + ' chars');
+        if (isTail && !p.closed) { streamThinkEl = md; streamThinkLenEl = lenEl; }
         const th = h('div.thinking' + (exp ? '' : '.collapsed'),
-          h('div.thinking-head', { on: { click: () => { this.overrides.set(key, th.classList.contains('collapsed')); th.classList.toggle('collapsed'); } } }, icon('brain', 14), t('prompt.thinking'), h('span.faint', '· ' + p.text.length + ' chars'), icon('chevronDown', 13)), md);
+          h('div.thinking-head', { on: { click: () => { this.overrides.set(key, th.classList.contains('collapsed')); th.classList.toggle('collapsed'); } } }, icon('brain', 14), t('prompt.thinking'), lenEl, icon('chevronDown', 13)), md);
         if (group) group.body.appendChild(th); else el.appendChild(th);
       } else if (p.type === 'tool') {
         if (mode === 'messages') return;
@@ -431,7 +450,7 @@ class SessionView {
         m.stopReason && m.stopReason !== 'end_turn' ? h('span', m.stopReason) : null,
         text ? h('button.icon-btn.sm', { title: t('msg.copy'), on: { click: () => copyText(text).then(() => toast(t('common.copied'), 'success')) } }, icon('copy', 13)) : null));
     }
-    return { el, streamEl, orbEl };
+    return { el, streamTextEl, streamThinkEl, streamThinkLenEl, orbEl };
   }
 
   renderTool(p, key, awaiting) {

@@ -46,9 +46,26 @@
   }
 
   function appendText(m, type, text) {
-    const last = m.parts[m.parts.length - 1];
-    if (last && last.type === type && !last.closed) last.text += text;
-    else m.parts.push({ type, text, time: Date.now() });
+    if (!text) return;
+    // Coalesce interleaved text/thinking chunks within the same open turn segment
+    // (e.g. OpenCode streaming reasoning + message deltas concurrently) without
+    // crossing closed parts or tool calls.
+    let segStart = m.parts.length;
+    for (let i = m.parts.length - 1; i >= 0; i--) {
+      const p = m.parts[i];
+      if (p.closed || (p.type !== 'text' && p.type !== 'thinking')) break;
+      segStart = i;
+      if (p.type === type) {
+        p.text += text;
+        return;
+      }
+    }
+    const part = { type, text, time: Date.now() };
+    if (type === 'thinking' && segStart < m.parts.length) {
+      m.parts.splice(segStart, 0, part);
+    } else {
+      m.parts.push(part);
+    }
   }
 
   function findTool(s, id) {
