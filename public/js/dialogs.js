@@ -11,7 +11,8 @@ import { commands, keysFor, prettyKeys, setKeys, resetKeys, eventToKeys, run } f
 export function modal({ title, body, foot, wide, onClose, cls }) {
   const close = () => { ov.remove(); document.removeEventListener('keydown', esc, true); onClose && onClose(); };
   const esc = e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } };
-  const dlg = h('div.dialog' + (wide ? '.wide' : '') + (cls ? '.' + cls : ''),
+  const clsDot = cls ? '.' + String(cls).trim().split(/\s+/).join('.') : '';
+  const dlg = h('div.dialog' + (wide ? '.wide' : '') + clsDot,
     title ? h('div.dialog-head', h('span.grow', title), h('button.icon-btn', { on: { click: () => close() }, title: t('common.close') }, icon('x'))) : null,
     body, foot ? h('div.dialog-foot', foot) : null);
   const ov = h('div.overlay', { on: { mousedown: e => { if (e.target === ov) close(); } } }, dlg);

@@ -16,8 +16,10 @@ const PRESETS = [
     install: 'npm i -g @google/gemini-cli', auth: 'gemini', resume: '' },
   { id: 'claude', name: 'Claude Code', command: 'claude-code-acp', args: [], color: '#d97757', vendor: 'Anthropic',
     install: 'npm i -g @zed-industries/claude-code-acp', auth: 'claude /login', resume: '' },
-  { id: 'codex', name: 'Codex', command: 'codex-acp', args: [], color: '#10a37f', vendor: 'OpenAI',
-    install: 'npm i -g @zed-industries/codex-acp', auth: 'codex login', resume: '' },
+  { id: 'codex', name: 'Codex', command: 'codex-acp', fallbackCmd: 'codex', bridge: path.join(__dirname, 'bridges', 'codex-acp.js'), args: [], color: '#10a37f', vendor: 'OpenAI',
+    install: 'npm i -g @openai/codex', auth: 'codex login', resume: '' },
+  { id: 'local', name: 'Local LLM', command: 'llama-server', bridge: path.join(__dirname, 'bridges', 'local-acp.js'), args: [], color: '#ec4899', vendor: 'On-device GGUF',
+    install: 'pkg install llama-cpp (put .gguf in ~/models)', auth: '', resume: '' },
   { id: 'qwen', name: 'Qwen Code', command: 'qwen', args: ['--acp'], color: '#7a5af8', vendor: 'OpenAI-compatible',
     install: 'npm i -g @qwen-code/qwen-code', auth: 'qwen', resume: '' },
   { id: 'goose', name: 'Goose', command: 'goose', args: ['acp'], color: '#22c55e', vendor: '30+ providers',
@@ -77,10 +79,11 @@ class Agents extends EventEmitter {
 
   installed(id) {
     const d = this.def(id); if (!d) return false;
-    const c = this.installedCache.get(d.command);
+    const key = d.command + '|' + (d.fallbackCmd || '');
+    const c = this.installedCache.get(key);
     if (c && Date.now() - c.at < 30000) return c.ok;
-    const ok = !!which(d.command);
-    this.installedCache.set(d.command, { ok, at: Date.now() });
+    const ok = !!which(d.command) || !!(d.fallbackCmd && which(d.fallbackCmd));
+    this.installedCache.set(key, { ok, at: Date.now() });
     return ok;
   }
 
@@ -99,7 +102,12 @@ class Agents extends EventEmitter {
     const d = this.def(id);
     if (!d) throw Object.assign(new Error('Unknown agent: ' + id), { status: 400 });
     if (!this.installed(id)) throw Object.assign(new Error(`${d.name} is not installed (\`${d.command}\` not found). Install: ${d.install || '?'}`), { status: 400 });
-    c = new AcpClient({ bin: d.command, args: d.args, cwd: this.cwd, env: d.env, clientName: 'agy-web', clientVersion: this.version });
+    let bin = d.command, args = d.args;
+    if (d.bridge && (!d.fallbackCmd || !which(d.command))) {
+      bin = process.execPath;
+      args = [d.bridge];
+    }
+    c = new AcpClient({ bin, args, cwd: this.cwd, env: d.env, clientName: 'agy-web', clientVersion: this.version });
     c.agentId = id;
     c.on('status', (st, detail) => this.emit('status', id, st, detail));
     this.clients.set(id, c);
