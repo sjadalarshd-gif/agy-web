@@ -3,7 +3,7 @@ import { h, icon, $, GET, POST, PATCH, DEL, q, toast, relTime, basename, shortPa
 import { t, getLang } from './i18n.js';
 import { state, on, emit, setPref, applyPrefs, activeSession, allProjects, agentInfo, usableAgents, defaultAgentId } from './store.js';
 import { register, installShortcuts, run as runCmd } from './keys.js';
-import { openPalette, openSettings, openProjectDialog, openModelPicker, openFileFinder, openShortcuts, confirmDialog, promptDialog, menu, picker, openConnectDialog, agentBadge } from './dialogs.js';
+import { openPalette, openSettings, openAgentsHub, openProjectDialog, openModelPicker, openFileFinder, openShortcuts, confirmDialog, promptDialog, menu, picker, openConnectDialog, agentBadge } from './dialogs.js';
 import { haptic, keepAwake, notify, onBackButton } from './native.js';
 import { connectWith } from './dialogs.js';
 import { sessionView, currentView } from './session.js';
@@ -42,7 +42,7 @@ function renderMobileNav() {
   mobileNav.append(
     btn('home', t('nav.home'), curHome, () => { state.panel.open = false; renderPanel(); app.classList.remove('sidebar-open'); location.hash = '#/'; renderMobileNav(); }),
     btn('layers', t('nav.sessions'), app.classList.contains('sidebar-open'), () => { app.classList.toggle('sidebar-open'); renderMobileNav(); }),
-    btn('sparkles', t('nav.agents'), false, () => openSettings('agents')),
+    btn('sparkles', t('nav.agents'), false, () => openAgentsHub(aid => newSession(undefined, undefined, aid))),
     btn('folder', t('nav.files'), state.panel.open && state.panel.tab === 'files', () => togglePanel('files')),
     btn('terminal', t('nav.terminal'), state.panel.open && state.panel.tab === 'terminal', () => togglePanel('terminal')),
   );
@@ -198,6 +198,7 @@ function route() {
     renderMain();
   }
   app.classList.toggle('in-session', !!state.activeId);
+  document.body.classList.toggle('in-session', !!state.activeId);
   renderSidebar();
   if (mobile()) app.classList.remove('sidebar-open');
   renderMobileNav();
@@ -262,7 +263,7 @@ function togglePanel(tab, force) {
   if (tab === 'terminal' && force && p.open && state.terminals.length) newTerminal();
   renderPanel(); emit('panel-changed');
 }
-on('panel-changed', () => { const v = currentView(); if (v) v.renderHeader(); renderMobileNav(); });
+on('panel-changed', () => { document.body.classList.toggle('panel-open', !!state.panel.open); const v = currentView(); if (v) v.renderHeader(); renderMobileNav(); });
 on('open-file', p => openFile(p));
 
 function sessionMenu(anchor, s) {
@@ -302,7 +303,7 @@ function buildSidebar() {
       h('button.icon-btn.show-mobile', { on: { click: () => { app.classList.remove('sidebar-open'); renderMobileNav(); } } }, icon('x', 17))),
     h('div.sb-nav',
       navBtn('home', t('nav.workspace'), !state.activeId, () => { location.hash = '#/'; }),
-      navBtn('sparkles', t('settings.agents'), false, () => openSettings('agents')),
+      navBtn('sparkles', t('settings.agents'), false, () => openAgentsHub(aid => newSession(undefined, undefined, aid))),
       navBtn('plug', t('settings.extensions'), false, () => openSettings('extensions')),
       navBtn('terminal', t('panel.terminal'), state.panel.open && state.panel.tab === 'terminal', () => togglePanel('terminal')),
       navBtn('folder', t('panel.files'), state.panel.open && state.panel.tab === 'files', () => togglePanel('files')),
@@ -452,7 +453,7 @@ function renderHome() {
     h('button.quick-action-btn', { on: { click: () => newSession(target, undefined, agentId) } }, icon('plus', 16), h('span.ellipsis', t('session.new'))),
     h('button.quick-action-btn', { on: { click: () => openProjectDialog(p => { location.hash = '#/p/' + encodeURIComponent(p.path); }) } }, icon('folderOpen', 16), h('span.ellipsis', t('project.open'))),
     h('button.quick-action-btn', { on: { click: () => togglePanel('terminal') } }, icon('terminal', 16), h('span.ellipsis', t('panel.terminal'))),
-    h('button.quick-action-btn', { on: { click: () => openSettings('agents') } }, icon('sparkles', 16), h('span.ellipsis', t('settings.agents'))));
+    h('button.quick-action-btn', { on: { click: () => openAgentsHub(aid => newSession(target, undefined, aid)) } }, icon('sparkles', 16), h('span.ellipsis', t('settings.agents'))));
 
   const recentSessions = state.sessions.filter(s => !s.archived && (!proj || s.cwd === proj.path)).slice(0, 8);
   const home = h('div.home', h('div.home-inner',

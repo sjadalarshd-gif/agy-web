@@ -562,6 +562,22 @@ pre.out { white-space: pre-wrap; word-break: break-word; color: var(--text); }
 .overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, .48); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); z-index: 100; display: flex; align-items: flex-start; justify-content: center; padding: 9vh 16px 16px; animation: fadein .14s; }
 .dialog { width: 100%; max-width: 560px; max-height: 82vh; background: var(--bg); border: 1px solid var(--border-strong); border-radius: 18px; box-shadow: var(--shadow); display: flex; flex-direction: column; overflow: hidden; }
 .dialog.wide { max-width: 900px; height: 82vh; }
+.dialog.hub-sheet { max-width: 620px; max-height: 84vh; }
+.sheet-handle { display: none; }
+.hub-head { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--border); background: var(--surface-subtle); }
+.hub-head-title { font-weight: 700; font-size: 16px; letter-spacing: -.01em; }
+.hub-section { font-size: 11px; text-transform: uppercase; letter-spacing: .07em; color: var(--faint); font-weight: 600; margin: 14px 0 8px; }
+.hub-section:first-child { margin-top: 2px; }
+.hub-agent-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.hub-agent-card {
+  border: 1px solid var(--border); border-radius: 16px; padding: 13px 14px;
+  background: var(--raised); box-shadow: var(--shadow-sm);
+  display: flex; flex-direction: column; gap: 10px; min-width: 0; overflow: hidden;
+  transition: border-color .15s, background .15s;
+}
+.hub-agent-card.active-def { border-color: var(--accent-border); background: color-mix(in srgb, var(--accent) 5%, var(--raised)); }
+.hub-agent-card.off { opacity: .74; background: var(--bg); box-shadow: none; }
+.hub-agent-meta { font-size: 12px; color: var(--faint); unicode-bidi: plaintext; }
 .dialog-head { display: flex; align-items: center; gap: 8px; padding: 13px 16px; border-bottom: 1px solid var(--border); font-weight: 600; font-size: 15px; }
 .dialog-body { padding: 16px; overflow: auto; flex: 1; min-height: 0; }
 .dialog-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--border); background: var(--surface-subtle); }
@@ -669,6 +685,13 @@ pre.block { background: var(--bg-deep); border: 1px solid var(--border); border-
   .settings-nav button { white-space: nowrap; }
   .dialog.wide { height: 92vh; }
   .overlay { padding: 4vh 8px 8px; }
+  .overlay.sheet-overlay { padding: 0; align-items: flex-end; }
+  .dialog.hub-sheet {
+    max-width: none; width: 100%; max-height: 86dvh;
+    border-radius: 24px 24px 0 0; border-bottom: 0; border-inline: 0;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .sheet-handle { display: block; width: 38px; height: 4px; border-radius: 999px; background: var(--border-strong); margin: 9px auto 2px; flex: none; }
   .setting { flex-wrap: wrap; } .setting .ctl { max-width: 100%; }
   .tree { width: 100%; max-width: none; border: 0; }
   .files-split.viewing .tree { display: none; }
@@ -686,7 +709,10 @@ pre.block { background: var(--bg-deep); border: 1px solid var(--border); border-
     background: var(--surface-glass); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
     border-top: 1px solid var(--border); z-index: 25;
   }
-  body.kbd-open #mobile-nav, #app.in-session #mobile-nav { display: none; }
+  body.kbd-open #mobile-nav,
+  body.in-session #mobile-nav,
+  body.panel-open #mobile-nav,
+  #app.in-session ~ #mobile-nav { display: none !important; }
   .mobile-nav-btn {
     display: flex; flex-direction: column; align-items: center; justify-content: center;
     gap: 3px; flex: 1; min-height: 46px; border-radius: 12px;

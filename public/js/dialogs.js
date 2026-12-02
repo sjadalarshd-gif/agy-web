@@ -278,12 +278,85 @@ export function openSettings(page = 'general') {
   ];
   const show = (id) => {
     nav.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.id === id));
+    nav.querySelector('button.on')?.scrollIntoView({ inline: 'center', block: 'nearest' });
     body.innerHTML = '';
     (PAGES[id] || PAGES.general)(body);
   };
   for (const [id, ic, label] of pages) nav.appendChild(h('button', { 'data-id': id, on: { click: () => show(id) } }, icon(ic, 15), label));
   modal({ title: t('settings.title'), wide: true, body: h('div.settings', nav, body) });
   show(page);
+}
+
+// ---------- dedicated Agents hub sheet (mobile bottom-sheet / desktop card) ----------
+export function openAgentsHub(onStartWithAgent) {
+  const body = h('div.dialog-body');
+  const statusPill = h('span.pill.xs');
+  const m = modal({
+    cls: 'hub-sheet',
+    body: h('div', { style: { display: 'flex', flexDirection: 'column', minHeight: 0, flex: 1 } },
+      h('div.sheet-handle'),
+      h('div.hub-head',
+        h('div.agy-orb.sm'),
+        h('span.hub-head-title', t('settings.agents')),
+        statusPill,
+        h('span.grow'),
+        h('button.icon-btn.sm', { title: t('settings.title'), on: { click: () => { m.close(); openSettings('agents'); } } }, icon('settings', 16)),
+        h('button.icon-btn.sm', { title: t('common.close'), on: { click: () => m.close() } }, icon('x', 17))),
+      body),
+  });
+  m.overlay.classList.add('sheet-overlay');
+
+  const draw = async () => {
+    let list = state.agents;
+    try { list = state.agents = await GET('/api/agents'); } catch (_) {}
+    const en = list.filter(a => a.enabled && a.installed);
+    const ready = en.filter(a => a.status === 'ready');
+    statusPill.textContent = `${ready.length}/${en.length} ${t('agents.ready')}`;
+    statusPill.className = 'pill xs' + (ready.length ? ' on' : '');
+
+    body.innerHTML = '';
+    const def = defaultAgentId();
+    const installed = list.filter(a => a.installed);
+    const notInstalled = list.filter(a => !a.installed);
+
+    const renderCard = (a) => {
+      const isDef = a.id === def && a.enabled;
+      const st = !a.installed ? ['err', t('agents.notInstalled')] : !a.enabled ? ['', t('agents.disabled')] : a.status === 'ready' ? ['ok', 'ready'] : a.status === 'starting' ? ['warn', 'starting'] : ['err', a.status];
+      const patch = async (b) => { try { await PATCH('/api/agents/' + a.id, b); } catch (e) { toast(e.message, 'error'); } draw(); emit('agents'); };
+      return h('div.hub-agent-card' + (isDef ? '.active-def' : '') + (a.enabled && a.installed ? '' : '.off'),
+        h('div.row',
+          agentBadge(a),
+          h('div.grow', { style: { minWidth: 0 } },
+            h('div.row', { style: { gap: '6px', flexWrap: 'wrap' } },
+              h('b', a.name),
+              isDef ? h('span.pill.xs.on', t('agents.default')) : null,
+              h('span.hub-agent-meta', { dir: 'ltr' }, a.vendor)),
+            h('div.faint.mono.ellipsis', { style: { fontSize: '11.5px', direction: 'ltr', textAlign: 'start' } },
+              [a.command].concat(a.args || []).join(' ') + (a.agentInfo ? ` · ${a.agentInfo.name} ${a.agentInfo.version || ''}` : ''))),
+          h('span.row', { style: { gap: '5px', fontSize: '12px', flex: 'none' } }, st[0] ? h('span.dot.' + st[0]) : null, st[1]),
+          a.installed ? sw(a.enabled, v => patch({ enabled: v })) : null),
+        a.installed && a.enabled ? h('div.row', { style: { gap: '6px', flexWrap: 'wrap' } },
+          onStartWithAgent ? h('button.btn.sm.primary', { on: { click: () => { m.close(); onStartWithAgent(a.id); } } }, icon('plus', 13), t('session.new')) : null,
+          !isDef ? h('button.btn.sm', { on: { click: () => { setPref('defaultAgent', a.id); patch({ default: true }); } } }, icon('check', 13), t('agents.makeDefault')) : null,
+          h('button.btn.sm', { on: { click: async () => { await POST(`/api/agents/${a.id}/restart`); toast(`${a.name}: ${t('common.restart')}…`); setTimeout(draw, 1500); } } }, icon('refresh', 13), a.status === 'stopped' ? t('agents.start') : t('common.restart')),
+          a.auth ? h('button.btn.sm', { title: t('agents.loginHint'), on: { click: () => copyText(a.auth).then(() => toast(`${t('common.copied')}: ${a.auth} — ${t('agents.runInTerminal')}`, 'success', 5000)) } }, icon('terminal', 13), t('agents.login')) : null,
+          h('button.icon-btn.sm', { title: t('common.edit'), on: { click: () => editAgent(a, draw) } }, icon('edit', 14))) : null,
+        !a.installed ? h('div.agent-hint', icon('download', 13), ' ', t('agents.install'), ' ', h('code', a.install || '?'),
+          h('button.icon-btn.sm', { title: t('common.copy'), on: { click: () => copyText(a.install).then(() => toast(t('common.copied'), 'success')) } }, icon('copy', 12))) : null,
+        a.error ? h('pre.block', { style: { marginTop: '4px', maxHeight: '100px' } }, a.error) : null);
+    };
+
+    if (installed.length) {
+      body.append(h('div.hub-section', t('agents.ready')), h('div.hub-agent-grid', installed.map(renderCard)));
+    }
+    if (notInstalled.length) {
+      body.append(h('div.hub-section', t('agents.notInstalled')), h('div.hub-agent-grid', notInstalled.map(renderCard)));
+    }
+    body.append(h('div', { style: { marginTop: '14px' } },
+      h('button.btn', { style: { width: '100%' }, on: { click: () => editAgent(null, draw) } }, icon('plus', 14), t('agents.addCustom'))));
+  };
+  draw();
+  return m;
 }
 
 const PAGES = {
