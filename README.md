@@ -118,13 +118,13 @@ The generated password is stored in `~/.local/share/agy-web/config.json`.
 ### 2. Docker (Prebuilt Multi-Arch Image on GHCR)
 
 ```bash
-docker pull ghcr.io/sjadalarshd-gif/agy-web:2.0.0
+docker pull ghcr.io/sjadalarshd-gif/agy-web:latest
 docker run -d --name agy-web \
   -p 127.0.0.1:4097:4097 \
   -e AGY_WEB_PASSWORD=change-me \
   -v agyweb-home:/home/node \
   -v "$PWD:/workspace" \
-  ghcr.io/sjadalarshd-gif/agy-web:2.0.0
+  ghcr.io/sjadalarshd-gif/agy-web:latest
 ```
 
 Or build locally with Docker Compose:
