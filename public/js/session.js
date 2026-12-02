@@ -267,10 +267,22 @@ class SessionView {
     return x;
   }
 
+  structSig(m, permIds) {
+    let x = m.role + ':' + (m.parts ? m.parts.length : 0) + ':' + (m.running ? 'r' : '') + ':' + (m.stopReason || '') + ':' + (permIds.size ? [...permIds].join() : '');
+    if (m.parts) {
+      for (let i = 0; i < m.parts.length; i++) {
+        const p = m.parts[i];
+        const isStreamable = i === m.parts.length - 1 && (p.type === 'text' || p.type === 'thinking');
+        x += '|' + p.type + (isStreamable ? '' : (p.text ? p.text.length : 0)) + (p.status || '') + (p.rawOutput ? 'o' + JSON.stringify(p.rawOutput).length : '') + (p.content ? 'c' + p.content.length : '') + (p.title || '') + (p.closed ? 'x' : '');
+      }
+    }
+    return x;
+  }
+
   renderMessages(full) {
     const s = this.s; if (!s) return;
     const msgs = s.messages;
-    if (s.replaying && !msgs.length) { this.inner.innerHTML = ''; this.inner.appendChild(h('div.empty-state', h('div.working', h('div.bars', h('span'), h('span'), h('span')), t('session.loading')))); return; }
+    if (s.replaying && !msgs.length) { this.inner.innerHTML = ''; this.inner.appendChild(h('div.empty-state', h('div.working', h('div.agy-orb.sm.working'), t('session.loading')))); return; }
     const empty = this.inner.querySelector('.empty-state'); if (empty) empty.remove();
     const ids = new Set(msgs.map(m => m.id));
     for (const [id, rec] of this.msgEls) if (!ids.has(id)) { rec.el.remove(); this.msgEls.delete(id); }
@@ -278,17 +290,35 @@ class SessionView {
     const permIds = new Set(s.permissions.map(p => p.toolCall && p.toolCall.toolCallId));
     for (let i = 0; i < msgs.length; i++) {
       const m = msgs[i];
+      const isLast = i === msgs.length - 1;
       let rec = this.msgEls.get(m.id);
       if (rec && i < start) continue;
-      const sg = this.sig(m) + (permIds.size ? [...permIds].join() : '') + (i === msgs.length - 1 && s.running ? 'L' : '');
+      const sg = this.sig(m) + (permIds.size ? [...permIds].join() : '') + (isLast && s.running ? 'L' : '');
       if (rec && rec.sig === sg) continue;
-      const el = this.renderMessage(m, i === msgs.length - 1, permIds);
-      if (rec) rec.el.replaceWith(el);
-      else {
+
+      // Fast in-place streaming patch: NEVER destroy/recreate DOM while text/thinking chunks stream in!
+      const sSig = this.structSig(m, permIds);
+      if (rec && m.role === 'assistant' && rec.structSig === sSig && rec.streamEl && m.parts && m.parts.length) {
+        const lastP = m.parts[m.parts.length - 1];
+        if (lastP && (lastP.type === 'text' || lastP.type === 'thinking') && lastP.text.trim()) {
+          rec.streamEl.innerHTML = mdHtml(lastP);
+          if (lastP.type === 'text') rec.streamEl.classList.toggle('cursor-blink', !!(isLast && s.running && !lastP.closed));
+          if (rec.orbEl) rec.orbEl.classList.toggle('working', !!(isLast && s.running));
+          rec.sig = sg;
+          continue;
+        }
+      }
+
+      const built = this.renderMessage(m, isLast, permIds);
+      const el = built.el || built;
+      if (rec) {
+        rec.el.replaceWith(el);
+      } else {
+        el.classList.add('msg-enter');
         const next = msgs.slice(i + 1).map(x => this.msgEls.get(x.id)).find(Boolean);
         if (next) this.inner.insertBefore(el, next.el); else this.inner.insertBefore(el, this.workingEl && this.workingEl.parentNode === this.inner ? this.workingEl : null);
       }
-      this.msgEls.set(m.id, { el, sig: sg });
+      this.msgEls.set(m.id, { el, sig: sg, structSig: sSig, streamEl: built.streamEl || null, orbEl: built.orbEl || null });
     }
     if (!msgs.length && !s.running) this.inner.appendChild(h('div.empty-state', h('div.agy-orb-stage', h('div.agy-orb-dots'), h('div.agy-orb.md')), h('div', { style: { fontWeight: 600, color: 'var(--text)' } }, t('session.empty')), h('div.faint.mono', { style: { fontSize: '12px' } }, shortPath(s.cwd, state.home))));
     this.renderWorking();
@@ -323,7 +353,7 @@ class SessionView {
     }
     if (m.role === 'shell') {
       const el = h('div.msg.msg-shell', { 'data-mid': m.id });
-      const tool = h('div.tool' + (m.exitCode ? '.failed' : ''),
+      const tool = h('div.tool.term-card' + (m.exitCode ? '.failed' : ''),
         h('div.tool-head', statusIcon(m.running ? 'in_progress' : m.exitCode ? 'failed' : 'completed'), h('span.tname', '!'), h('span.targ', m.command),
           m.running ? h('button.btn.sm', { on: { click: e => { e.stopPropagation(); POST(`/api/shell/${m.id}/kill`); } } }, t('prompt.stop')) : h('span.stat', m.exitCode ? 'exit ' + m.exitCode : ''),
           h('button.icon-btn.sm', { title: 'Send output to agent', on: { click: e => { e.stopPropagation(); this.ta.value = `Output of \`${m.command}\`:\n\n\`\`\`\n${m.output.slice(-8000)}\n\`\`\`\n`; this.autosize(); this.ta.focus(); } } }, icon('send', 13))),
@@ -339,25 +369,31 @@ class SessionView {
     const modelCfg = s && cfgBy(s, 'model');
     const modelObj = s && s.models && s.models.availableModels.find(x => x.modelId === s.models.currentModelId);
     const modelLabel = modelCfg ? cfgName(modelCfg) : modelObj ? modelObj.name : '';
+    const orbEl = h('div.agy-orb.sm' + (isLast && s && s.running ? '.working' : ''));
     el.appendChild(h('div.msg-asst-head',
-      h('div.agy-orb.sm' + (isLast && s && s.running ? '.working' : '')),
+      orbEl,
       h('b', ag.name),
-      modelLabel ? h('span.faint', '· ' + modelLabel) : null));
+      modelLabel ? h('span.pill.xs', modelLabel) : null,
+      m.time ? h('span.faint', { style: { fontSize: '11px' } }, relTime(m.time, getLang())) : null));
     const mode = state.prefs.timeline;
     let group = null;
+    let streamEl = null;
     const flushGroup = () => { if (group) { el.appendChild(group.el); group = null; } };
     m.parts.forEach((p, idx) => {
       const key = m.id + ':' + idx;
+      const isLastPart = idx === m.parts.length - 1;
       if (p.type === 'text') {
         flushGroup();
         if (!p.text.trim()) return;
-        const md = h('div.md' + (isLast && s.running && !p.closed && idx === m.parts.length - 1 ? '.cursor-blink' : ''));
+        const md = h('div.md' + (isLast && s.running && !p.closed && isLastPart ? '.cursor-blink' : ''));
         md.innerHTML = mdHtml(p);
+        if (isLastPart) streamEl = md;
         el.appendChild(md);
       } else if (p.type === 'thinking') {
         if (mode === 'messages' || mode === 'quiet' || !p.text.trim()) return;
-        const exp = this.overrides.has(key) ? this.overrides.get(key) : (mode === 'everything' || (isLast && s.running && !p.closed && idx === m.parts.length - 1));
+        const exp = this.overrides.has(key) ? this.overrides.get(key) : (mode === 'everything' || (isLast && s.running && !p.closed && isLastPart));
         const md = h('div.md'); md.innerHTML = mdHtml(p);
+        if (isLastPart) streamEl = md;
         const th = h('div.thinking' + (exp ? '' : '.collapsed'),
           h('div.thinking-head', { on: { click: () => { this.overrides.set(key, th.classList.contains('collapsed')); th.classList.toggle('collapsed'); } } }, icon('brain', 14), t('prompt.thinking'), h('span.faint', '· ' + p.text.length + ' chars'), icon('chevronDown', 13)), md);
         if (group) group.body.appendChild(th); else el.appendChild(th);
@@ -395,7 +431,7 @@ class SessionView {
         m.stopReason && m.stopReason !== 'end_turn' ? h('span', m.stopReason) : null,
         text ? h('button.icon-btn.sm', { title: t('msg.copy'), on: { click: () => copyText(text).then(() => toast(t('common.copied'), 'success')) } }, icon('copy', 13)) : null));
     }
-    return el;
+    return { el, streamEl, orbEl };
   }
 
   renderTool(p, key, awaiting) {
@@ -408,7 +444,7 @@ class SessionView {
     const exp = this.overrides.has(p.id) ? this.overrides.get(p.id) : defExp;
     const head = h('div.tool-head', statusIcon(p.status), icon(l.ic, 14), h('span.tname', l.name), h('span.targ', { title: l.arg }, l.arg));
     const body = h('div.tool-body');
-    const card = h('div.tool' + (exp ? '' : '.collapsed') + (p.status === 'failed' ? '.failed' : '') + (awaiting ? '.awaiting' : ''), { 'data-tool': p.id }, head, body);
+    const card = h('div.tool' + (isExec ? '.term-card' : '') + (exp ? '' : '.collapsed') + (p.status === 'failed' ? '.failed' : '') + (awaiting ? '.awaiting' : ''), { 'data-tool': p.id }, head, body);
     let built = false;
     const build = () => {
       if (built) return; built = true;

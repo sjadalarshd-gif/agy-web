@@ -1,11 +1,11 @@
 // Right-hand panel: Review (session + git changes), Files (tree + viewer), Terminal (xterm over WebSocket).
 import { h, icon, GET, POST, PUT, DEL, q, toast, renderDiff, diffStats, basename, shortPath, langOf, highlight, fmtSize, copyText, escapeHtml, apiUrl, wsUrl } from './util.js';
 import { t } from './i18n.js';
-import { state, emit, on, activeSession, setPref } from './store.js';
+import { state, emit, on, activeSession, setPref, agentInfo, defaultAgentId } from './store.js';
 import { confirmDialog, openFileFinder } from './dialogs.js';
 import { currentView } from './session.js';
 
-let root, tabsEl, bodyEl;
+let root, agentCardEl, tabsEl, bodyEl;
 const files = { cwd: null, expanded: new Set(), selected: null, hidden: false, editing: false, hl: null };
 const review = { mode: 'session', collapsed: new Set() };
 const term = { active: null, xterms: new Map() }; // id -> {term, fit, ws, el}
@@ -14,9 +14,12 @@ export function mountPanel(el) {
   root = el;
   root.innerHTML = '';
   const resizer = h('div.resizer');
+  agentCardEl = h('div.panel-agent-card.hide-mobile');
   tabsEl = h('div.ptabs');
   bodyEl = h('div.pbody');
-  root.append(resizer, tabsEl, bodyEl);
+  root.append(resizer, agentCardEl, tabsEl, bodyEl);
+  on('session-updated', () => { if (state.panel.open) renderAgentCard(); });
+  on('agents', () => { if (state.panel.open) renderAgentCard(); });
   resizer.addEventListener('pointerdown', e => {
     e.preventDefault(); resizer.classList.add('drag');
     const total = document.getElementById('app').clientWidth;
@@ -47,11 +50,34 @@ function updateXtermThemes() {
 }
 let debT; function debRender() { clearTimeout(debT); debT = setTimeout(renderBody, 400); }
 
+function renderAgentCard() {
+  if (!agentCardEl) return;
+  const s = activeSession();
+  const ag = agentInfo((s && s.agent) || defaultAgentId());
+  const running = !!(s && s.running);
+  const perms = s && s.permissions && s.permissions.length;
+  const todos = (s && s.todos) || [];
+  const done = todos.filter(x => x.status === 'done' || x.status === 'completed').length;
+  const pct = todos.length ? Math.round((done / todos.length) * 100) : 0;
+  const statusText = perms ? t('perm.title') : running ? t('session.working') + '…' : ag.status === 'ready' ? t('status.ready') : (ag.status || t('status.connected'));
+  agentCardEl.innerHTML = '';
+  agentCardEl.append(
+    h('div.panel-orb-mini', h('div.agy-orb-dots'), h('div.agy-orb.md' + (running ? '.working' : ''))),
+    h('div.grow', { style: { minWidth: 0 } },
+      h('div.row', { style: { gap: '6px' } },
+        h('span.dot.' + (perms ? 'warn' : running ? 'run' : ag.status === 'ready' ? 'ok' : 'err')),
+        h('b.ellipsis', ag.name),
+        todos.length ? h('span.faint.mono', { style: { marginInlineStart: 'auto', fontSize: '11px' } }, `${pct}%`) : null),
+      h('div.muted.ellipsis', { style: { fontSize: '12px', marginTop: '2px' } }, statusText),
+      todos.length ? h('div.plan-bar', { style: { margin: '6px 0 0' } }, h('div.plan-bar-fill', { style: { width: pct + '%' } })) : null));
+}
+
 export function renderPanel() {
   if (!root) return;
   const p = state.panel;
   root.classList.toggle('hidden', !p.open);
   if (!p.open) return;
+  renderAgentCard();
   tabsEl.innerHTML = '';
   const tab = (id, ic, label) => h('button.ptab' + (p.tab === id ? '.active' : ''), { on: { click: () => { p.tab = id; renderPanel(); emit('panel-changed'); } } }, icon(ic, 15), label);
   tabsEl.append(tab('review', 'diff', t('panel.review')), tab('files', 'folder', t('panel.files')), tab('terminal', 'terminal', t('panel.terminal')), h('span.grow'),

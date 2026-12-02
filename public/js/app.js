@@ -294,7 +294,7 @@ function buildSidebar() {
   searchInput.placeholder = t('session.search');
   const navBtn = (ic, label, active, fn) => h('button.sb-nav-item' + (active ? '.active' : ''), { on: { click: () => { if (mobile()) app.classList.remove('sidebar-open'); fn(); } } }, icon(ic, 16), h('span.ellipsis', label));
   const brand = h('a.logo', { href: '#/', style: { color: 'inherit', textDecoration: 'none' } },
-    h('div.logo-mark', h('img', { src: 'icons/icon.svg', alt: 'AGY·WEB' })),
+    h('div.logo-mark', h('img', { src: 'icons/icon-192.png', alt: 'AGY·WEB' })),
     h('span.brand-wordmark', 'AGY', h('span.brand-dot'), 'WEB'),
     h('span.ver-pill', 'v2.1'));
   sidebar.append(
@@ -416,7 +416,9 @@ function renderHome() {
   const hdr = h('div.hdr',
     h('button.icon-btn', { title: 'Sidebar', on: { click: () => toggleSidebar() } }, icon(mobile() ? 'menu' : 'sidebar', 18)),
     h('div.hdr-title.hide-mobile', h('span', { style: { fontWeight: 600 } }, proj ? proj.name : 'AGY·WEB')),
-    h('div.show-mobile.grow', { style: { textAlign: 'center' } }, h('span.brand-wordmark', 'AGY', h('span.brand-dot'), 'WEB')),
+    h('div.show-mobile.grow', { style: { display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '7px' } },
+      h('img.hdr-brand-ico', { src: 'icons/icon-192.png', alt: '' }),
+      h('span.brand-wordmark', 'AGY', h('span.brand-dot'), 'WEB')),
     h('span.grow.hide-mobile'),
     h('button.icon-btn.hide-mobile', { title: t('panel.files'), on: { click: () => togglePanel('files') } }, icon('folder', 17)),
     h('button.icon-btn.hide-mobile', { title: t('panel.terminal'), on: { click: () => togglePanel('terminal') } }, icon('terminal', 17)),

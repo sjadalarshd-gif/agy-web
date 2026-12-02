@@ -80,8 +80,9 @@ export function picker({ placeholder, items, onPick, render, groups, wide, empty
   let sel = 0, filtered = [];
   const input = h('input.palette-input', { placeholder: placeholder || t('palette.placeholder') });
   const list = h('div.palette-list');
-  const m = modal({ body: h('div', { style: { display: 'flex', flexDirection: 'column', minHeight: 0, flex: 1 } }, input, list), wide, cls: 'picker' });
-  m.el.style.height = wide ? '' : 'min(560px, 76vh)';
+  const m = modal({ body: h('div', { style: { display: 'flex', flexDirection: 'column', minHeight: 0, flex: 1 } }, h('div.sheet-handle'), input, list), wide, cls: 'picker hub-sheet' });
+  m.overlay.classList.add('sheet-overlay');
+  m.el.style.height = wide ? '' : 'min(560px, 78vh)';
   const score = (qq, s) => { s = s.toLowerCase(); qq = qq.toLowerCase(); if (!qq) return 1; const i = s.indexOf(qq); if (i >= 0) return 100 - i; let k = 0; for (const c of s) if (c === qq[k]) k++; return k === qq.length ? 10 : -1; };
   const draw = async () => {
     const query = input.value.trim();
@@ -234,7 +235,7 @@ export function openProjectDialog(onPicked) {
   pathInput.addEventListener('keydown', e => { if (e.key === 'Enter') load(pathInput.value); });
   const recent = allProjects().slice(0, 8);
   const m = modal({
-    title: t('project.open'),
+    title: t('project.open'), cls: 'hub-sheet',
     body: h('div.dialog-body.col',
       recent.length ? h('div', h('div.section-title', t('project.recent')), h('div.cards', recent.map(p => h('div.card', { on: { click: () => pick(p.path) } }, h('div.avatar', { style: { background: hashColor(p.path) } }, (p.name || '?')[0]), h('div.grow', h('div.ellipsis', { style: { fontWeight: 600 } }, p.name), h('div.faint.ellipsis.mono', { style: { fontSize: '11px' } }, shortPath(p.path, state.home))))))) : null,
       h('div.section-title', { style: { marginTop: '8px' } }, t('project.choose')),
@@ -244,6 +245,7 @@ export function openProjectDialog(onPicked) {
     foot: [h('button.btn', { on: { click: () => m.close() } }, t('common.cancel')), h('button.btn.primary', { on: { click: () => pick(cur) } }, icon('folderOpen', 15), t('project.select'))],
     wide: false,
   });
+  m.overlay.classList.add('sheet-overlay');
   load(cur);
 }
 
