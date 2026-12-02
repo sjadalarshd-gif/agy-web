@@ -177,8 +177,14 @@ class SessionView {
     const modelCfg = s && cfgBy(s, 'model');
     const modelName = modelCfg ? cfgName(modelCfg) : model ? model.name : '';
     const ag = agentInfo((s && s.agent) || meta.agent);
-    hd.appendChild(h('div.hdr-title', tEl, h('div.sub', h('span.agent-tag', agentBadge(ag, true), ag.name), h('span.ellipsis.mono', shortPath(s ? s.cwd : meta.cwd || '', state.home)), modelName ? h('span.ellipsis.hide-mobile', '· ' + modelName) : null)));
+    hd.appendChild(h('div.hdr-title', tEl, h('div.sub', h('span.agent-tag', agentBadge(ag, true), ag.name), h('span.ellipsis.mono', shortPath(s ? s.cwd : meta.cwd || '', state.home)))));
     if (s && s.running) hd.appendChild(h('span.dot.run', { title: t('session.working') }));
+    if (modelName && s) {
+      hd.appendChild(h('button.hdr-model-pill.hide-mobile', {
+        title: t('model.choose'),
+        on: { click: () => modelCfg ? openConfigPicker(modelCfg, v => this.setConfig(modelCfg.id, v), { title: t('model.choose') }) : openModelPicker(s, id => this.setModel(id)) },
+      }, icon('sparkles', 13), h('span.ellipsis', modelName), icon('chevronDown', 12)));
+    }
     const p = state.panel;
     const pbtn = (tab, ic, label) => h('button.icon-btn' + (p.open && p.tab === tab ? '.active' : ''), { title: label, on: { click: () => emit('panel', tab) } }, icon(ic, 17));
     hd.append(pbtn('review', 'diff', t('panel.review')), pbtn('files', 'folder', t('panel.files')), pbtn('terminal', 'terminal', t('panel.terminal')), h('span.sep.hide-mobile'));
@@ -284,7 +290,7 @@ class SessionView {
       }
       this.msgEls.set(m.id, { el, sig: sg });
     }
-    if (!msgs.length && !s.running) this.inner.appendChild(h('div.empty-state', h('div.logo-mark.big-logo', 'A'), h('div', t('session.empty')), h('div.faint.mono', { style: { fontSize: '12px' } }, shortPath(s.cwd, state.home))));
+    if (!msgs.length && !s.running) this.inner.appendChild(h('div.empty-state', h('div.agy-orb-stage', h('div.agy-orb-dots'), h('div.agy-orb.md')), h('div', { style: { fontWeight: 600, color: 'var(--text)' } }, t('session.empty')), h('div.faint.mono', { style: { fontSize: '12px' } }, shortPath(s.cwd, state.home))));
     this.renderWorking();
   }
 
@@ -294,7 +300,7 @@ class SessionView {
     if (s && s.running) {
       const el = this.workingEl; el.innerHTML = '';
       const secs = s.turnStartedAt ? Math.round((Date.now() - s.turnStartedAt) / 1000) : 0;
-      el.append(h('div.bars', h('span'), h('span'), h('span')), h('span', s.permissions.length ? t('perm.title') : t('session.working')), h('span.faint.mono', secs + 's'));
+      el.append(h('div.agy-orb.sm.working'), h('span', s.permissions.length ? t('perm.title') : t('session.working')), h('span.faint.mono', secs + 's'));
       if (el.parentNode !== this.inner) this.inner.appendChild(el);
       else if (el !== this.inner.lastChild) this.inner.appendChild(el);
     } else if (this.workingEl.parentNode) this.workingEl.remove();
@@ -329,6 +335,14 @@ class SessionView {
 
     // assistant
     const el = h('div.msg.msg-assistant', { 'data-mid': m.id });
+    const ag = agentInfo(s && s.agent);
+    const modelCfg = s && cfgBy(s, 'model');
+    const modelObj = s && s.models && s.models.availableModels.find(x => x.modelId === s.models.currentModelId);
+    const modelLabel = modelCfg ? cfgName(modelCfg) : modelObj ? modelObj.name : '';
+    el.appendChild(h('div.msg-asst-head',
+      h('div.agy-orb.sm' + (isLast && s && s.running ? '.working' : '')),
+      h('b', ag.name),
+      modelLabel ? h('span.faint', '· ' + modelLabel) : null));
     const mode = state.prefs.timeline;
     let group = null;
     const flushGroup = () => { if (group) { el.appendChild(group.el); group = null; } };
@@ -788,8 +802,13 @@ class SessionView {
 }
 
 function stepsList(steps) {
-  return h('div.steps-inline', steps.map(st => {
-    const status = st.status === 'completed' ? 'done' : st.status;
-    return h('div.step.' + status, h('span.box', status === 'done' ? icon('check', 10) : status === 'failed' ? icon('x', 10) : null), h('span', st.title || st.content));
-  }));
+  const total = steps.length || 1;
+  const done = steps.filter(st => st.status === 'done' || st.status === 'completed').length;
+  const pct = Math.round((done / total) * 100);
+  return h('div',
+    h('div.plan-bar', h('div.plan-bar-fill', { style: { width: pct + '%' } })),
+    h('div.steps-inline', steps.map(st => {
+      const status = st.status === 'completed' ? 'done' : st.status;
+      return h('div.step.' + status, h('span.box', status === 'done' ? icon('check', 10) : status === 'failed' ? icon('x', 10) : null), h('span', st.title || st.content));
+    })));
 }

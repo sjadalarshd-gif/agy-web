@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.1.0 — UI/UX redesign & mobile-first workspace
+
+**A complete theme-aware visual and interaction redesign of AGY·WEB for desktop and mobile.**
+
+- **Theme-aware Design System:** Soft futuristic editorial aesthetic with semantic derived tokens (`color-mix()`) that adapt cleanly across all 10 built-in themes (`Antigravity`, `OpenCode`, `Tokyo Night`, `Catppuccin`, `Dracula`, `Nord`, `Gruvbox`, `GitHub`, `Solarized`, `AMOLED`) in both Light and Dark modes (20 palettes total), with live `xterm.js` terminal palette syncing on theme switches.
+- **Signature Metallic Agent Orb & Halftone Halo:** Subtle 3D pearl orb with theme-accent reflection that breathes only during real agent activity and respects `prefers-reduced-motion`.
+- **Workspace Navigation & Mobile Bottom Bar:** Dedicated sidebar workspace navigation (`Workspace`, `Agents`, `Extensions`, `Terminal`, `Files`, `Settings`), quick light/dark footer toggle, and a compact mobile bottom navigation bar (`Home`, `Sessions`, `Agents`, `Files`, `Terminal`) with safe-area padding and automatic keyboard-focus hiding.
+- **Redesigned Home & Conversation Experience:** Editorial Home workspace with active agent badge, quick actions, and elevated composer; Conversation view with top-bar clickable model switcher, assistant orb/agent/model headers, execution plan progress bar driven by real task steps, refined diff/edit `+N -M` badges, and updated light/dark sign-in page.
+- **RTL & Arabic Polish:** Full Arabic RTL and English LTR layout support using CSS logical properties, proper LTR isolation for `AGY·WEB` brand mark, file paths, code blocks, and terminal output.
+- **Android Compatible Update (`v2.1.0`, `versionCode 2`):** Bundles the redesigned v2.1.0 web UI and updates cleanly over `v2.0.0` (`dev.agyweb.app`) with the same release signing certificate.
+
 ## 2.0.0 — multi-agent
 
 **Not just Antigravity anymore: agy web drives any ACP coding agent.**

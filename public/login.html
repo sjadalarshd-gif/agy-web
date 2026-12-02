@@ -3,27 +3,48 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>agy — sign in</title>
+<title>AGY·WEB — Sign in</title>
 <link rel="icon" href="/icons/icon.svg" type="image/svg+xml" />
 <style>
+  :root {
+    --bg: #f3f2f8; --card: #ffffff; --border: #e6e3f0; --border-strong: #d3cde3;
+    --text: #161522; --muted: #5c5970; --input: #fbfafd; --accent: #6d5dfc; --accent-2: #a855f7; --accent-fg: #ffffff;
+    --shadow: 0 20px 56px rgba(22, 21, 34, .12);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #090a10; --card: #131520; --border: #232638; --border-strong: #343852;
+      --text: #eef0f6; --muted: #9da3b8; --input: #0f1018; --accent: #8b7cff; --accent-2: #c084fc; --accent-fg: #0b0c12;
+      --shadow: 0 24px 64px rgba(0, 0, 0, .55);
+    }
+  }
   * { box-sizing: border-box; }
-  html, body { height: 100%; margin: 0; background: #07080b; color: #e8eaf0; font-family: Inter, ui-sans-serif, system-ui, sans-serif; }
+  html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text); font-family: Inter, ui-sans-serif, system-ui, -apple-system, sans-serif; }
   body { display: grid; place-items: center; padding: 20px; }
-  .card { width: 100%; max-width: 360px; background: #0c0d12; border: 1px solid #22252f; border-radius: 16px; padding: 28px; display: flex; flex-direction: column; gap: 14px; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
-  .mark { width: 52px; height: 52px; border-radius: 16px; background: linear-gradient(135deg, #7c8cff, #c084fc); display: grid; place-items: center; font-weight: 800; font-size: 24px; color: #fff; margin: 0 auto 4px; }
-  h1 { margin: 0; text-align: center; font-size: 20px; }
-  p { margin: 0; text-align: center; color: #9aa0b2; font-size: 13px; line-height: 1.5; }
-  input { height: 42px; border-radius: 10px; border: 1px solid #323746; background: #13151c; color: inherit; padding: 0 12px; font-size: 15px; outline: none; }
-  input:focus { border-color: #7c8cff; box-shadow: 0 0 0 3px rgba(124,140,255,.2); }
-  button { height: 42px; border: 0; border-radius: 10px; background: #7c8cff; color: #0b0c10; font-weight: 600; font-size: 15px; cursor: pointer; }
+  .card { width: 100%; max-width: 376px; background: var(--card); border: 1px solid var(--border); border-radius: 22px; padding: 30px 28px; display: flex; flex-direction: column; gap: 14px; box-shadow: var(--shadow); }
+  .orb {
+    width: 60px; height: 60px; border-radius: 50%; margin: 0 auto 4px;
+    background:
+      radial-gradient(circle at 30% 28%, rgba(255,255,255,.95) 0%, rgba(255,255,255,.5) 18%, transparent 45%),
+      radial-gradient(circle at 74% 76%, var(--accent) 0%, transparent 54%),
+      radial-gradient(circle at 52% 52%, #e6e4ee 0%, #9b99ab 52%, #47455a 100%);
+    box-shadow: 0 10px 26px color-mix(in srgb, var(--accent) 30%, transparent), inset -5px -6px 14px color-mix(in srgb, var(--accent) 34%, transparent);
+  }
+  h1 { margin: 0; text-align: center; font-size: 20px; font-weight: 800; letter-spacing: .01em; display: flex; align-items: center; justify-content: center; gap: 5px; }
+  .dot { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); display: inline-block; }
+  p { margin: 0; text-align: center; color: var(--muted); font-size: 13px; line-height: 1.55; }
+  input { height: 44px; border-radius: 12px; border: 1px solid var(--border-strong); background: var(--input); color: inherit; padding: 0 14px; font-size: 15px; outline: none; }
+  input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
+  button { height: 44px; border: 0; border-radius: 12px; background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: var(--accent-fg); font-weight: 600; font-size: 15px; cursor: pointer; box-shadow: 0 6px 18px color-mix(in srgb, var(--accent) 30%, transparent); }
+  button:hover { filter: brightness(1.06); }
   .err { color: #f85149; font-size: 13px; text-align: center; min-height: 18px; }
-  code { background: #13151c; padding: 2px 6px; border-radius: 5px; font-size: 12px; }
+  code { background: var(--input); border: 1px solid var(--border); padding: 2px 6px; border-radius: 6px; font-size: 12px; }
 </style>
 </head>
 <body>
   <form class="card" id="f">
-    <div class="mark">A</div>
-    <h1>agy web</h1>
+    <div class="orb"></div>
+    <h1>AGY<span class="dot"></span>WEB</h1>
     <p>Enter the server password printed by <code>agy-web</code><br>(also in <code>~/.local/share/agy-web/config.json</code>).</p>
     <input id="pw" type="password" placeholder="Password" autocomplete="current-password" autofocus />
     <button type="submit">Sign in</button>

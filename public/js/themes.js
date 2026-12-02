@@ -7,8 +7,8 @@ function mk(d, l) { return { dark: Object.assign({}, base.dark, d), light: Objec
 
 export const THEMES = {
   agy: { name: 'Antigravity', ...mk(
-    { 'bg-deep': '#07080b', bg: '#0c0d12', raised: '#13151c', hover: '#1a1d26', active: '#232735', border: '#22252f', 'border-strong': '#323746', text: '#e8eaf0', muted: '#9aa0b2', faint: '#646a7c', accent: '#7c8cff', 'accent-2': '#c084fc', 'accent-fg': '#0b0c10', user: '#161a29' },
-    { 'bg-deep': '#f6f7fb', bg: '#ffffff', raised: '#f7f8fc', hover: '#eef0f7', active: '#e4e7f2', border: '#e3e6ef', 'border-strong': '#cdd2e0', text: '#161925', muted: '#5b6274', faint: '#8d93a5', accent: '#4f5ff0', 'accent-2': '#9b4dea', 'accent-fg': '#ffffff', user: '#eef0fd' }) },
+    { 'bg-deep': '#090a10', bg: '#0f1018', raised: '#161823', hover: '#1e2130', active: '#26293d', border: '#232638', 'border-strong': '#343852', text: '#eef0f6', muted: '#9da3b8', faint: '#676d85', accent: '#8b7cff', 'accent-2': '#c084fc', 'accent-fg': '#0b0c12', user: '#1a1d2e' },
+    { 'bg-deep': '#f3f2f8', bg: '#fbfafd', raised: '#ffffff', hover: '#f0eef7', active: '#e6e1f6', border: '#e6e3f0', 'border-strong': '#d3cde3', text: '#161522', muted: '#5c5970', faint: '#8a869e', accent: '#6d5dfc', 'accent-2': '#a855f7', 'accent-fg': '#ffffff', user: '#f1eefc' }) },
   opencode: { name: 'OpenCode', ...mk(
     { 'bg-deep': '#080808', bg: '#0e0e0e', raised: '#151515', hover: '#1c1c1c', active: '#262626', border: '#232323', 'border-strong': '#333', text: '#eeeeee', muted: '#a0a0a0', faint: '#6a6a6a', accent: '#fab283', 'accent-2': '#5c9cf5', 'accent-fg': '#111', user: '#181818' },
     { 'bg-deep': '#fafafa', bg: '#ffffff', raised: '#f7f7f7', hover: '#efefef', active: '#e6e6e6', border: '#e5e5e5', 'border-strong': '#d0d0d0', text: '#1a1a1a', muted: '#606060', faint: '#959595', accent: '#d0702a', 'accent-2': '#3b7dd8', 'accent-fg': '#fff', user: '#f3f3f3' }) },

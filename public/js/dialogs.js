@@ -508,7 +508,7 @@ const PAGES = {
   about(el) {
     el.append(h('h2', t('settings.about')),
       h('div.hero', { style: { alignItems: 'flex-start', textAlign: 'start' } },
-        h('div.row', h('div.logo-mark', { style: { width: '44px', height: '44px', fontSize: '20px', borderRadius: '13px' } }, 'A'), h('div', h('div', { style: { fontWeight: 700, fontSize: '18px' } }, 'agy web'), h('div.muted', t('app.tagline'))))),
+        h('div.row', { style: { gap: '12px' } }, h('div.agy-orb.md'), h('div', h('div.row', { style: { gap: '8px' } }, h('span.brand-wordmark', { style: { fontSize: '18px' } }, 'AGY', h('span.brand-dot'), 'WEB'), h('span.ver-pill', 'v2.1.0')), h('div.muted', t('app.tagline'))))),
       h('p.muted', { style: { lineHeight: 1.6 } }, t('about.text')),
       h('div.row', { style: { flexWrap: 'wrap', gap: '6px' } }, state.agents.map(a => h('span.pill', agentBadge(a, true), a.name))),
       h('p.muted', 'Built with marked, DOMPurify, highlight.js, xterm.js, jsdiff and ws.'));

@@ -36,7 +36,14 @@ export function mountPanel(el) {
     if (u && (u.sessionUpdate === 'x_turn_end' || (u.sessionUpdate === 'tool_call_update' && u.status === 'completed' && u.kind === 'edit'))) debRender();
   });
   on('terminals', () => { if (state.panel.open && state.panel.tab === 'terminal') renderTabsTerm(); });
+  on('prefs', k => { if (k === 'theme' || k === 'scheme') updateXtermThemes(); });
   addEventListener('resize', () => fitTerm());
+}
+function updateXtermThemes() {
+  const css = getComputedStyle(document.documentElement);
+  const v = n => css.getPropertyValue('--' + n).trim();
+  const th = { background: v('bg-deep'), foreground: v('text'), cursor: v('accent'), selectionBackground: 'rgba(124,140,255,.3)' };
+  for (const x of term.xterms.values()) { try { x.term.options.theme = th; } catch (_) {} }
 }
 let debT; function debRender() { clearTimeout(debT); debT = setTimeout(renderBody, 400); }
 

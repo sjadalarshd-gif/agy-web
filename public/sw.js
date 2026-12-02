@@ -2,7 +2,7 @@
 // - /vendor/*  : stale-while-revalidate (third-party libs)
 // - /js, /css, /icons, manifest : network-first, cache fallback (always fresh code, works when the server is briefly down)
 // - everything else (/api/*, SSE, pages, WebSockets) : untouched, straight to the network.
-const CACHE = 'agyweb-v2';
+const CACHE = 'agyweb-v2.1';
 const ASSET = /^\/(js|css|icons)\/|^\/manifest\.webmanifest$/;
 
 self.addEventListener('install', () => self.skipWaiting());

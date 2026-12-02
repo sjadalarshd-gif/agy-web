@@ -18,10 +18,35 @@ const sidebar = h('aside#sidebar');
 const main = h('main#main');
 const panel = h('section#panel.hidden');
 const scrim = h('div#scrim', { on: { click: () => app.classList.remove('sidebar-open') } });
+const mobileNav = h('nav#mobile-nav');
 app.append(sidebar, main, panel, scrim);
-document.body.appendChild(app);
+document.body.append(app, mobileNav);
 mountPanel(panel);
 const mobile = () => innerWidth <= 900;
+
+// Hide mobile bottom nav while typing so the Android soft keyboard never collides with it
+document.addEventListener('focusin', e => {
+  if (e.target && (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT')) document.body.classList.add('kbd-open');
+});
+document.addEventListener('focusout', () => {
+  setTimeout(() => {
+    const a = document.activeElement;
+    if (!a || (a.tagName !== 'TEXTAREA' && a.tagName !== 'INPUT')) document.body.classList.remove('kbd-open');
+  }, 80);
+});
+
+function renderMobileNav() {
+  mobileNav.innerHTML = '';
+  const curHome = !state.activeId && !state.panel.open && !app.classList.contains('sidebar-open');
+  const btn = (ic, label, active, fn) => h('button.mobile-nav-btn' + (active ? '.active' : ''), { on: { click: fn } }, icon(ic, 20), h('span', label));
+  mobileNav.append(
+    btn('home', t('nav.home'), curHome, () => { state.panel.open = false; renderPanel(); app.classList.remove('sidebar-open'); location.hash = '#/'; renderMobileNav(); }),
+    btn('layers', t('nav.sessions'), app.classList.contains('sidebar-open'), () => { app.classList.toggle('sidebar-open'); renderMobileNav(); }),
+    btn('sparkles', t('nav.agents'), false, () => openSettings('agents')),
+    btn('folder', t('nav.files'), state.panel.open && state.panel.tab === 'files', () => togglePanel('files')),
+    btn('terminal', t('nav.terminal'), state.panel.open && state.panel.tab === 'terminal', () => togglePanel('terminal')),
+  );
+}
 
 // ---------------- data ----------------
 async function refreshList(force) {
@@ -172,8 +197,10 @@ function route() {
     if (r.project) state.activeProject = r.project;
     renderMain();
   }
+  app.classList.toggle('in-session', !!state.activeId);
   renderSidebar();
   if (mobile()) app.classList.remove('sidebar-open');
+  renderMobileNav();
 }
 addEventListener('hashchange', route);
 export function openSession(id) { location.hash = '#/s/' + encodeURIComponent(id); }
@@ -235,7 +262,7 @@ function togglePanel(tab, force) {
   if (tab === 'terminal' && force && p.open && state.terminals.length) newTerminal();
   renderPanel(); emit('panel-changed');
 }
-on('panel-changed', () => { const v = currentView(); if (v) v.renderHeader(); });
+on('panel-changed', () => { const v = currentView(); if (v) v.renderHeader(); renderMobileNav(); });
 on('open-file', p => openFile(p));
 
 function sessionMenu(anchor, s) {
@@ -264,19 +291,33 @@ const searchInput = h('input.input', { placeholder: t('session.search'), on: { i
 function buildSidebar() {
   sidebar.innerHTML = '';
   searchInput.placeholder = t('session.search');
+  const navBtn = (ic, label, active, fn) => h('button.sb-nav-item' + (active ? '.active' : ''), { on: { click: () => { if (mobile()) app.classList.remove('sidebar-open'); fn(); } } }, icon(ic, 16), h('span.ellipsis', label));
+  const brand = h('a.logo', { href: '#/', style: { color: 'inherit', textDecoration: 'none' } },
+    h('div.logo-mark', h('img', { src: 'icons/icon.svg', alt: 'AGY·WEB' })),
+    h('span.brand-wordmark', 'AGY', h('span.brand-dot'), 'WEB'),
+    h('span.ver-pill', 'v2.1'));
   sidebar.append(
-    h('div.sb-head', h('a.logo', { href: '#/', style: { color: 'inherit', textDecoration: 'none' } }, h('div.logo-mark', 'A'), h('span', 'agy'), h('span.faint', { style: { fontWeight: 400, fontSize: '13px' } }, 'web')), h('span.grow'),
+    h('div.sb-head', brand, h('span.grow'),
       h('button.icon-btn', { title: t('project.open'), on: { click: () => openProjectDialog(p => { location.hash = '#/p/' + encodeURIComponent(p.path); }) } }, icon('folderOpen', 17)),
-      h('button.icon-btn.show-mobile', { on: { click: () => app.classList.remove('sidebar-open') } }, icon('x', 17))),
-    h('button.btn.sb-new', { on: { click: () => newSession() } }, icon('plus', 15), t('session.new'), h('kbd', { style: { marginInlineStart: 'auto' } }, 'Alt+N')),
+      h('button.icon-btn.show-mobile', { on: { click: () => { app.classList.remove('sidebar-open'); renderMobileNav(); } } }, icon('x', 17))),
+    h('div.sb-nav',
+      navBtn('home', t('nav.workspace'), !state.activeId, () => { location.hash = '#/'; }),
+      navBtn('sparkles', t('settings.agents'), false, () => openSettings('agents')),
+      navBtn('plug', t('settings.extensions'), false, () => openSettings('extensions')),
+      navBtn('terminal', t('panel.terminal'), state.panel.open && state.panel.tab === 'terminal', () => togglePanel('terminal')),
+      navBtn('folder', t('panel.files'), state.panel.open && state.panel.tab === 'files', () => togglePanel('files')),
+      navBtn('settings', t('settings.title'), false, () => openSettings())),
+    h('div.sb-sep'),
+    h('button.btn.primary.sb-new', { on: { click: () => newSession() } }, icon('plus', 15), t('session.new'), h('kbd', { style: { marginInlineStart: 'auto', opacity: 0.85 } }, 'Alt+N')),
     h('div.sb-search', icon('search', 14), searchInput),
     agentFilterEl,
     sbList,
     h('div.sb-foot', statusEl,
       h('button.icon-btn', { title: t('palette.title'), on: { click: () => openPalette() } }, icon('search', 16)),
-      h('button.icon-btn', { title: t('shortcuts.title'), on: { click: () => openShortcuts() } }, icon('keyboard', 16)),
+      h('button.icon-btn', { title: 'Toggle light / dark', on: { click: () => setPref('scheme', document.documentElement.dataset.scheme === 'dark' ? 'light' : 'dark') } }, icon(document.documentElement.dataset.scheme === 'dark' ? 'sun' : 'moon', 16)),
       h('button.icon-btn', { title: t('settings.title'), on: { click: () => openSettings() } }, icon('settings', 16))));
   renderStatus();
+  renderMobileNav();
 }
 
 function renderStatus() {
@@ -370,31 +411,58 @@ function renderMain() {
 function renderHome() {
   const projects = allProjects();
   const proj = state.activeProject && projects.find(p => p.path === state.activeProject) || (state.prefs.lastProject && projects.find(p => p.path === state.prefs.lastProject)) || projects[0];
-  const hdr = h('div.hdr', h('button.icon-btn', { on: { click: () => toggleSidebar() } }, icon(mobile() ? 'menu' : 'sidebar', 18)), h('div.hdr-title', h('span', { style: { fontWeight: 600 } }, proj ? proj.name : 'agy')), h('span.grow'),
-    h('button.icon-btn', { title: t('panel.files'), on: { click: () => togglePanel('files') } }, icon('folder', 17)),
-    h('button.icon-btn', { title: t('panel.terminal'), on: { click: () => togglePanel('terminal') } }, icon('terminal', 17)),
+  const anyRunning = state.sessions.some(s => s.running);
+  const hdr = h('div.hdr',
+    h('button.icon-btn', { title: 'Sidebar', on: { click: () => toggleSidebar() } }, icon(mobile() ? 'menu' : 'sidebar', 18)),
+    h('div.hdr-title.hide-mobile', h('span', { style: { fontWeight: 600 } }, proj ? proj.name : 'AGY·WEB')),
+    h('div.show-mobile.grow', { style: { textAlign: 'center' } }, h('span.brand-wordmark', 'AGY', h('span.brand-dot'), 'WEB')),
+    h('span.grow.hide-mobile'),
+    h('button.icon-btn.hide-mobile', { title: t('panel.files'), on: { click: () => togglePanel('files') } }, icon('folder', 17)),
+    h('button.icon-btn.hide-mobile', { title: t('panel.terminal'), on: { click: () => togglePanel('terminal') } }, icon('terminal', 17)),
     h('button.icon-btn', { title: t('settings.title'), on: { click: () => openSettings() } }, icon('settings', 17)));
+
   // quick-start composer
-  const ta = h('textarea', { rows: 3, placeholder: t('prompt.placeholder'), dir: 'auto' });
+  const ta = h('textarea', { rows: 2, placeholder: t('prompt.placeholder'), dir: 'auto' });
   let target = proj ? proj.path : null;
   const projPill = h('button.pill', { on: { click: e => menu(e.currentTarget, projects.slice(0, 15).map(p => ({ icon: 'folder', label: p.name, hint: shortPath(p.path, state.home), run: () => { target = p.path; state.activeProject = p.path; projPill.lastChild.textContent = p.name; } })).concat(['-', { icon: 'folderOpen', label: t('project.open') + '…', run: () => openProjectDialog(p => { target = p.path; state.activeProject = p.path; renderMain(); }) }])) } }, icon('folder', 13), h('span', proj ? proj.name : t('home.pickProject')));
-  // agent pill: which coding agent runs the new session
+
+  // agent pill & hero status badge: which coding agent runs the new session
   let agentId = defaultAgentId();
   const agentPill = h('button.pill', { title: t('agents.choose') });
-  const drawAgentPill = () => { const a = agentInfo(agentId); agentPill.replaceChildren(agentBadge(a, true), h('span', a.name)); };
-  agentPill.addEventListener('click', e => {
+  const heroBadge = h('button.agent-status-pill', { title: t('agents.choose') });
+  const openAgentMenu = e => {
     const list = usableAgents();
-    menu(e.currentTarget, list.map(a => ({ icon: a.id === agentId ? 'check' : 'sparkles', label: a.name, hint: a.status === 'ready' ? a.vendor : a.status, run: () => { agentId = a.id; setPref('defaultAgent', a.id); drawAgentPill(); } }))
+    menu(e.currentTarget, list.map(a => ({ icon: a.id === agentId ? 'check' : 'sparkles', label: a.name, hint: a.status === 'ready' ? a.vendor : a.status, run: () => { agentId = a.id; setPref('defaultAgent', a.id); drawAgentPills(); } }))
       .concat(['-', { icon: 'settings', label: t('agents.manage'), run: () => openSettings('agents') }]));
-  });
-  drawAgentPill();
+  };
+  const drawAgentPills = () => {
+    const a = agentInfo(agentId);
+    agentPill.replaceChildren(agentBadge(a, true), h('span', a.name));
+    heroBadge.replaceChildren(h('span.dot.' + (anyRunning ? 'run' : a.status === 'ready' ? 'ok' : a.status === 'starting' ? 'warn' : 'err')), h('span', `${t('agents.agent')}: ${a.name}`));
+  };
+  agentPill.addEventListener('click', openAgentMenu);
+  heroBadge.addEventListener('click', openAgentMenu);
+  drawAgentPills();
+
   const go = () => { const v = ta.value.trim(); const pr = v ? [{ type: 'text', text: v }] : undefined; if (!target) return openProjectDialog(p => newSession(p.path, pr, agentId)); newSession(target, pr, agentId); };
   ta.addEventListener('keydown', e => { if (e.key === 'Enter' && ((state.prefs.enterSend && !e.shiftKey) || e.ctrlKey || e.metaKey)) { e.preventDefault(); go(); } });
   const composer = h('div.composer', ta, h('div.composer-bar', h('div.pills', agentPill, projPill), h('span.spacer'), h('button.send-btn', { title: t('home.start'), on: { click: go } }, icon('send', 16))));
+
+  const quickActions = h('div.quick-actions',
+    h('button.quick-action-btn', { on: { click: () => newSession(target, undefined, agentId) } }, icon('plus', 16), h('span.ellipsis', t('session.new'))),
+    h('button.quick-action-btn', { on: { click: () => openProjectDialog(p => { location.hash = '#/p/' + encodeURIComponent(p.path); }) } }, icon('folderOpen', 16), h('span.ellipsis', t('project.open'))),
+    h('button.quick-action-btn', { on: { click: () => togglePanel('terminal') } }, icon('terminal', 16), h('span.ellipsis', t('panel.terminal'))),
+    h('button.quick-action-btn', { on: { click: () => openSettings('agents') } }, icon('sparkles', 16), h('span.ellipsis', t('settings.agents'))));
+
   const recentSessions = state.sessions.filter(s => !s.archived && (!proj || s.cwd === proj.path)).slice(0, 8);
   const home = h('div.home', h('div.home-inner',
-    h('div.hero', h('div.logo-mark', 'A'), h('h1', 'agy web'), h('p', t('app.tagline'))),
+    h('div.hero',
+      h('div.agy-orb-stage', h('div.agy-orb-dots'), h('div.agy-orb.lg' + (anyRunning ? '.working' : ''))),
+      heroBadge,
+      h('h1', t('home.greeting')),
+      h('p', t('app.tagline'))),
     composer,
+    quickActions,
     projects.length ? h('div', h('div.section-title', t('project.recent'), h('span.grow'), h('button.btn.sm.ghost', { on: { click: () => openProjectDialog(p => { location.hash = '#/p/' + encodeURIComponent(p.path); }) } }, icon('plus', 13), t('project.add'))),
       h('div.cards', projects.slice(0, 9).map(p => h('div.card', { style: p.path === (proj && proj.path) ? { borderColor: 'var(--accent)' } : null, on: { click: () => { location.hash = '#/p/' + encodeURIComponent(p.path); } } },
         h('div.avatar', { style: { background: hashColor(p.path) } }, (p.name || '?')[0]), h('div.grow', { style: { minWidth: 0 } }, h('div.ellipsis', { style: { fontWeight: 600 } }, p.name), h('div.faint.ellipsis.mono', { style: { fontSize: '11px' } }, shortPath(p.path, state.home)))))))
